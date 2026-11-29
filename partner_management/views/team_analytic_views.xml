@@ -14,7 +14,7 @@
                                     class="btn-primary" invisible="not id"/>
                         </div>
                         <div class="text-muted mb-2">
-                            Sales use the category account for the order's branch. If the branch has no account here, sales use the salesperson's account.
+                            Sales use the category account for the order's branch first, then the category default, then the salesperson's account.
                         </div>
                         <field name="branch_sales_analytic_ids" nolabel="1" readonly="1">
                             <tree create="0" delete="0">
@@ -23,7 +23,7 @@
                                 <field name="company_id" groups="base.group_multi_company" options="{'no_open': True}"/>
                             </tree>
                         </field>
-                        <group string="Orders Without a Branch" class="mt-4">
+                        <group name="category_default" string="Category Default" class="mt-4">
                             <field name="sales_analytic_account_id" string="Category Account" options="{'no_create': True}"/>
                         </group>
                     </page>
@@ -41,7 +41,7 @@
                     <field name="company_id" options="{'no_open': True}"/>
                 </group>
                 <div class="text-muted mb-3">
-                    Set an account for each branch that needs its own allocation. Leave the account blank to use the salesperson's account.
+                    Leave a branch account blank to use the category default. If the category default is blank, sales use the salesperson's account.
                 </div>
                 <field name="line_ids" nolabel="1">
                     <tree editable="bottom" create="0" delete="0" decoration-muted="not account_id">
