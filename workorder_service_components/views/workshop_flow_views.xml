@@ -7,7 +7,7 @@
             <tree create="0" delete="0">
                 <field name="id" string="Request"/>
                 <field name="service_id" options="{'no_open': True}"/>
-                <field name="user_id" groups="work_orders.group_workshop_manager"/>
+                <field name="user_ids" widget="many2many_tags" groups="work_orders.group_workshop_manager"/>
                 <field name="state" widget="badge"/>
             </tree>
         </field>
@@ -29,7 +29,7 @@
                 <sheet>
                     <group>
                         <field name="service_id" options="{'no_open': True}"/>
-                        <field name="user_id" groups="work_orders.group_workshop_manager"
+                        <field name="user_ids" widget="many2many_tags" groups="work_orders.group_workshop_manager"
                                readonly="state != 'pending' or workorder_state != 'confirmed'"
                                options="{'no_create': True, 'no_open': True}"/>
                     </group>
@@ -145,7 +145,7 @@
                     <field name="visible_material_preparation_ids" nolabel="1" readonly="1">
                         <tree editable="bottom" create="0" delete="0" default_order="state, id">
                             <field name="service_id" options="{'no_open': True}"/>
-                            <field name="user_id" groups="work_orders.group_workshop_manager"
+                            <field name="user_ids" widget="many2many_tags" groups="work_orders.group_workshop_manager"
                                    options="{'no_open': True}"/>
                             <field name="state" widget="badge"
                                    decoration-warning="state == 'pending'" decoration-success="state == 'prepared'"/>
@@ -176,10 +176,11 @@
         <field name="inherit_id" ref="work_orders.view_warehouse_inherit_branch"/>
         <field name="arch" type="xml">
             <field name="branch_id" position="after">
-                <label for="workshop_preparer_id"/>
+                <label for="workshop_preparer_ids"/>
                 <div>
-                    <field name="workshop_preparer_id" options="{'no_create': True, 'no_open': True}"/>
-                    <div class="text-muted" dir="rtl">اختار مين يستلم طلبات تجهيز الخامات الجديدة من فرع المستودع. لازم يكون عنده صلاحية تجهيز خامات الورشة.</div>
+                    <field name="workshop_preparer_ids" widget="many2many_tags"
+                           options="{'no_create': True, 'no_open': True}"/>
+                    <div class="text-muted" dir="rtl">طلبات تجهيز الخامات الجديدة بتظهر لكل المسؤولين المختارين في المخزن.</div>
                 </div>
                 <field name="workshop_stock_warning_only"/>
                 <field name="workshop_allow_stock_shortage_issue"/>

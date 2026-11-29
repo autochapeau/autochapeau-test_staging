@@ -8,7 +8,7 @@
     <record id="workshop_preparation_assigned" model="ir.rule">
         <field name="name">Preparation assigned to this user</field>
         <field name="model_id" ref="model_car_workshop_preparation"/>
-        <field name="domain_force">[('user_id', '=', user.id), ('company_id', 'in', company_ids)]</field>
+        <field name="domain_force">[('user_ids', 'in', [user.id]), ('company_id', 'in', company_ids)]</field>
         <field name="groups" eval="[(4, ref('group_workshop_material_preparer'))]"/>
     </record>
     <record id="workshop_preparation_manager" model="ir.rule">
@@ -20,7 +20,7 @@
     <record id="workshop_preparation_line_assigned" model="ir.rule">
         <field name="name">Parts of assigned preparation requests</field>
         <field name="model_id" ref="model_car_workshop_preparation_line"/>
-        <field name="domain_force">[('preparation_id.user_id', '=', user.id), ('preparation_id.company_id', 'in', company_ids)]</field>
+        <field name="domain_force">[('preparation_id.user_ids', 'in', [user.id]), ('preparation_id.company_id', 'in', company_ids)]</field>
         <field name="groups" eval="[(4, ref('group_workshop_material_preparer'))]"/>
     </record>
     <record id="workshop_preparation_line_manager" model="ir.rule">

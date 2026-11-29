@@ -1170,7 +1170,7 @@ class TestServiceMaterials(TransactionCase):
                                  groups="workorder_service_components.group_workshop_material_preparer")
         request = self.env["car.workshop.preparation"].create({
             "workorder_id": order.id, "task_id": line.source_task_id.id, "service_id": line.service_id.id,
-            "company_id": order.company_id.id, "user_id": preparer.id,
+            "company_id": order.company_id.id, "user_ids": [Command.link(preparer.id)],
             "line_ids": [Command.create({"material_line_id": line.id})],
         }).with_user(preparer)
         with Form(request, view="workorder_service_components.workshop_material_preparation_form") as form:
@@ -1207,6 +1207,7 @@ class TestServiceMaterials(TransactionCase):
         preparer_group = "workorder_service_components.group_workshop_material_preparer"
         roles = self.env(context=dict(self.env.context, no_reset_password=True))
         preparer = new_test_user(roles, login="flow_material_preparer", groups=preparer_group)
+        second_preparer = new_test_user(roles, login="flow_second_preparer", groups=preparer_group)
         other_preparer = new_test_user(roles, login="flow_other_preparer", groups=preparer_group)
         manager = new_test_user(roles, login="flow_workshop_manager", groups="work_orders.group_workshop_manager")
         technician = new_test_user(roles, login="flow_assigned_technician", groups="work_orders.group_workshop_employee")
@@ -1216,7 +1217,9 @@ class TestServiceMaterials(TransactionCase):
         self.staff.user_id = technician
         second_staff = self.env["hr.employee"].create({"name": "Second flow technician", "branch_id": self.branch.id,
                                                        "is_technician": True, "user_id": second_technician.id})
-        self.warehouse.workshop_preparer_id = preparer
+        with Form(self.warehouse) as warehouse_form:
+            warehouse_form.workshop_preparer_ids.add(preparer)
+            warehouse_form.workshop_preparer_ids.add(second_preparer)
         task_check = self.env["qa.check.item"].create({"name": "Check cut edges"})
         final_check = self.env["qa.check.item"].create({"name": "Inspect finished vehicle"})
         workshop = self.env["car.workshop"].create({"name": "Film Workshop",
@@ -1249,7 +1252,7 @@ class TestServiceMaterials(TransactionCase):
         appointment.car_checkin_id.action_confirm()
         order.action_confirm()
         request = order.material_preparation_ids
-        self.assertEqual(request.user_id, preparer)
+        self.assertEqual(request.user_ids, preparer | second_preparer)
         self.assertFalse(order.material_preparation_ready)
         self.assertFalse(request.with_user(preparer).fields_get(["workorder_id", "task_id"]))
         self.assertFalse(request.with_user(other_preparer).search([("id", "=", request.id)]))
@@ -1258,15 +1261,20 @@ class TestServiceMaterials(TransactionCase):
         values = order.read(["visible_material_preparation_ids"])[0]
         self.assertEqual(values["visible_material_preparation_ids"], request.ids)
         work_order_viewer = self.env.ref("work_orders.group_work_order_viewer_all")
-        (preparer | other_preparer).write({"groups_id": [Command.link(work_order_viewer.id)]})
-        for user, visible_ids in [(preparer, request.ids), (other_preparer, [])]:
+        (preparer | second_preparer | other_preparer).write({"groups_id": [Command.link(work_order_viewer.id)]})
+        for user, visible_ids in [(preparer, request.ids), (second_preparer, request.ids), (other_preparer, [])]:
             values = order.with_user(user).read(["visible_material_preparation_ids"])[0]
             self.assertEqual(values["visible_material_preparation_ids"], visible_ids)
-        (preparer | other_preparer).write({"groups_id": [Command.unlink(work_order_viewer.id)]})
+        (preparer | second_preparer | other_preparer).write({"groups_id": [Command.unlink(work_order_viewer.id)]})
         action = request.with_user(preparer).action_open_preparation()
         self.assertEqual((action["target"], action["res_id"]), ("new", request.id))
         with self.assertRaises(AccessError):
             request.with_user(other_preparer).action_open_preparation()
+        with self.assertRaises(AccessError):
+            request.with_user(preparer).write({"user_ids": [Command.link(other_preparer.id)]})
+        with self.assertRaises(UserError):
+            request.write({"user_ids": [Command.link(technician.id)]})
+        self.assertEqual(request.user_ids, preparer | second_preparer)
         with self.assertRaises(UserError):
             order.action_progress()
         line = request.with_user(preparer).line_ids
@@ -1287,7 +1295,7 @@ class TestServiceMaterials(TransactionCase):
         self.assertAlmostEqual(line.branch_available_qty, 6)
         self.env["stock.quant"]._update_available_quantity(alternative, self.warehouse.lot_stock_id, -3)
         self.warehouse.workshop_stock_warning_only = True
-        request.with_user(preparer).action_mark_prepared()
+        request.with_user(second_preparer).action_mark_prepared()
         with self.assertRaises(UserError):
             line.used_uom_id = alternative.uom_id
         self.assertTrue(order.material_preparation_ready)

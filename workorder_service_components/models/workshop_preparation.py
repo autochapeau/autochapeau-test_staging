@@ -23,10 +23,11 @@ class Appointment(models.Model):
 class Warehouse(models.Model):
     _inherit = "stock.warehouse"
 
-    workshop_preparer_id = fields.Many2one(
-        "res.users", string="Workshop Materials Preparer",
-        domain=lambda self: [("groups_id", "in", self.env.ref(_PREPARER).ids)],
-        help="المستخدم ده هيتعيّن تلقائي على طلبات تجهيز الخامات الجديدة لفرع المستودع.",
+    workshop_preparer_ids = fields.Many2many(
+        "res.users", "workshop_warehouse_preparer_rel", "warehouse_id", "user_id",
+        string="Workshop Materials Preparers", context={"active_test": False},
+        domain=lambda self: [("active", "=", True), ("groups_id", "in", self.env.ref(_PREPARER).ids)],
+        help="New material preparation requests from this warehouse are assigned to all selected users.",
     )
     workshop_stock_warning_only = fields.Boolean(
         string="Allow Workshop Start Before Stock Count",
@@ -55,7 +56,7 @@ class WorkOrder(models.Model):
     material_preparation_ready = fields.Boolean(compute="_compute_preparation_status", compute_sudo=True)
     material_preparation_count = fields.Integer(compute="_compute_preparation_status", compute_sudo=True)
 
-    @api.depends("material_preparation_ids", "material_preparation_ids.user_id")
+    @api.depends("material_preparation_ids", "material_preparation_ids.user_ids")
     @api.depends_context("uid", "allowed_company_ids")
     def _compute_visible_material_preparation(self):
         # The work order link is manager-only. Apply the user's preparation rules to its request IDs.
@@ -151,21 +152,20 @@ class WorkOrder(models.Model):
         material_lines = self.product_ids.filtered(lambda line: line.source_component_id and line.source_task_id in tasks)
         if material_lines:
             warehouse = self._get_branch_warehouse()
+            Preparation = self.env["car.workshop.preparation"].sudo()
             requests = []
             for task, lines in material_lines.grouped("source_task_id").items():
-                assignee = task.material_preparer_id or warehouse.workshop_preparer_id
-                if assignee and (not assignee.active or not assignee.has_group(_PREPARER)
-                                 or self.company_id not in assignee.company_ids):
-                    raise UserError(_("The assigned materials preparer must have the preparation role and access to this company."))
+                preparers = task.material_preparer_id or warehouse.workshop_preparer_ids
+                Preparation._check_preparers(preparers, self.company_id)
                 requests.append({
                     "workorder_id": self.id,
                     "task_id": task.id,
                     "service_id": task.product_id.id,
                     "company_id": self.company_id.id,
-                    "user_id": assignee.id,
+                    "user_ids": [fields.Command.set(preparers.ids)],
                     "line_ids": [fields.Command.create({"material_line_id": line.id}) for line in lines],
                 })
-            self.env["car.workshop.preparation"].sudo().create(requests)
+            Preparation.create(requests)
         return result
 
     def action_view_material_preparation(self):
@@ -222,7 +222,7 @@ class WorkOrderService(models.Model):
     material_preparer_id = fields.Many2one(
         "res.users", string="Materials Preparer", groups=_MANAGER,
         domain=lambda self: [("groups_id", "in", self.env.ref(_PREPARER).ids)],
-        help="Optional override of the branch warehouse's default preparer.",
+        help="Assign only this preparer for this service instead of the warehouse's default preparers.",
     )
 
     def _check_execution_actor(self):
@@ -289,14 +289,23 @@ class WorkshopPreparation(models.Model):
     task_id = fields.Many2one("car.workorder.service", required=True, ondelete="cascade", groups=_MANAGER)
     company_id = fields.Many2one("res.company", required=True, readonly=True)
     service_id = fields.Many2one("product.product", string="Service", required=True, readonly=True)
-    user_id = fields.Many2one("res.users", string="Materials Preparer", groups=_MANAGER,
-                             domain=lambda self: [("groups_id", "in", self.env.ref(_PREPARER).ids)])
+    user_ids = fields.Many2many(
+        "res.users", "workshop_preparation_user_rel", "preparation_id", "user_id",
+        string="Materials Preparers", groups=_MANAGER, context={"active_test": False},
+        domain=lambda self: [("active", "=", True), ("groups_id", "in", self.env.ref(_PREPARER).ids)],
+    )
     state = fields.Selection([("pending", "To Prepare"), ("prepared", "Prepared")],
                              default="pending", required=True, readonly=True)
     workorder_state = fields.Selection(related="workorder_id.state", string="Work Order Status")
     line_ids = fields.One2many("car.workshop.preparation.line", "preparation_id", string="Parts")
 
     _sql_constraints = [("task_unique", "unique(task_id)", "A task can only have one preparation request.")]
+
+    @api.model
+    def _check_preparers(self, users, company):
+        if any(not user.active or not user.has_group(_PREPARER) or company not in user.company_ids
+               for user in users.sudo()):
+            raise UserError(_("Select active materials preparers with the preparation role and access to this company."))
 
     def action_open_preparation(self):
         self.ensure_one()
@@ -319,7 +328,7 @@ class WorkshopPreparation(models.Model):
         self.check_access_rule("write")
         request = self.sudo()
         request.workorder_id._lock_workshop_flow()
-        request.invalidate_recordset(["user_id", "state", "line_ids"])
+        request.invalidate_recordset(["user_ids", "state", "line_ids"])
         self.check_access_rule("write")
         if request.workorder_id.state != "confirmed" or request.state != "pending":
             raise UserError(_("Only a pending request on a confirmed work order can be edited."))
@@ -331,7 +340,7 @@ class WorkshopPreparation(models.Model):
             return super().write(vals)
         permitted = {"line_ids"}
         if self.env.su or self.env.user.has_group(_MANAGER):
-            permitted.add("user_id")
+            permitted.add("user_ids")
         if set(vals) - permitted:
             raise AccessError(_("Preparation status and assignments must use the workshop workflow."))
         for request in self:
@@ -340,12 +349,14 @@ class WorkshopPreparation(models.Model):
                 if command[0] != fields.Command.UPDATE or command[1] not in secured.line_ids.ids:
                     raise AccessError(_("Only existing parts on this request can be edited."))
                 request.line_ids.browse(command[1]).write(command[2])
-            if "user_id" in vals:
-                user = self.env["res.users"].sudo().browse(vals["user_id"]).exists()
-                if user and (not user.active or not user.has_group(_PREPARER)
-                             or secured.company_id not in user.company_ids):
-                    raise UserError(_("Select an active materials preparer with access to this company."))
-                super(WorkshopPreparation, request).write({"user_id": user.id})
+            if "user_ids" in vals:
+                commands = vals["user_ids"]
+                if any(command[0] not in (fields.Command.LINK, fields.Command.UNLINK,
+                                          fields.Command.CLEAR, fields.Command.SET) for command in commands):
+                    raise AccessError(_("Only existing users can be assigned to preparation requests."))
+                with self.env.cr.savepoint():
+                    super(WorkshopPreparation, request).write({"user_ids": commands})
+                    secured._check_preparers(secured.user_ids, secured.company_id)
         return True
 
     def _check_stock(self):
