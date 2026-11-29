@@ -102,7 +102,22 @@ class TestSalesAnalyticPriority(TransactionCase):
         order.branch_id = second
         self.assertEqual(category_line.analytic_distribution, {str(second_account.id): 100, str(other_account.id): 100})
         order.branch_id = unconfigured_branch
-        self.assertEqual(category_line.analytic_distribution, user_distribution)
+        self.assertEqual(category_line.analytic_distribution, expected)
+
+        user_line.product_id = unconfigured
+        self.assertEqual(user_line.analytic_distribution, user_distribution)
+        fallback_invoice = self.env["account.move"].create({
+            **order._prepare_invoice(),
+            "invoice_line_ids": [
+                Command.create(category_line._prepare_invoice_line(quantity=1)),
+                Command.create(user_line._prepare_invoice_line(quantity=1)),
+            ],
+        })
+        invoice_distribution = {
+            line.product_id: line.analytic_distribution for line in fallback_invoice.invoice_line_ids
+        }
+        self.assertEqual(invoice_distribution[configured], expected)
+        self.assertEqual(invoice_distribution[unconfigured], user_distribution)
 
         action = category.action_configure_branch_analytics()
         wizard = self.env[action["res_model"]].browse(action["res_id"])
@@ -112,4 +127,4 @@ class TestSalesAnalyticPriority(TransactionCase):
         wizard.action_apply()
         self.assertEqual(category.branch_sales_analytic_ids.branch_id, second)
         order.branch_id = first
-        self.assertEqual(category_line.analytic_distribution, user_distribution)
+        self.assertEqual(category_line.analytic_distribution, expected)

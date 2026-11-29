@@ -22,7 +22,7 @@ class ProductCategory(models.Model):
     sales_analytic_account_id = fields.Many2one(
         "account.analytic.account", string="Sales Analytic Account", company_dependent=True,
         domain=_sales_analytic_domain, groups="analytic.group_analytic_accounting",
-        help="Category account used on sales orders without a branch.",
+        help="Default category account when the order has no branch-specific category account.",
     )
     branch_sales_analytic_ids = fields.One2many(
         "product.category.branch.analytic", "category_id", string="Branch Accounts",
@@ -103,7 +103,7 @@ class ResUsers(models.Model):
     sales_analytic_account_id = fields.Many2one(
         "account.analytic.account", string="Sales Analytic Account", company_dependent=True,
         domain=_sales_analytic_domain, groups="base.group_system",
-        help="Account used when the product category has no account for the order's branch.",
+        help="Account used when neither the branch nor the product category has a configured account.",
     )
 
 
@@ -161,12 +161,10 @@ class SaleOrderLine(models.Model):
         domain = _sales_analytic_domain(line)
         category = line.product_id.categ_id
         branch = line.order_id.branch_id
-        category_account = (
-            branch_accounts.get((category.id, company.id, branch.id))
-            if branch else category.sales_analytic_account_id
-        )
+        branch_account = branch_accounts.get((category.id, company.id, branch.id))
         return (
-            (category_account and category_account.filtered_domain(domain))
+            (branch_account and branch_account.filtered_domain(domain))
+            or category.sales_analytic_account_id.filtered_domain(domain)
             or line.order_id.user_id.sales_analytic_account_id.filtered_domain(domain)
         )
 
