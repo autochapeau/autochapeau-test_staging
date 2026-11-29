@@ -45,7 +45,7 @@ print("SERVICE_COMPONENTS_REFERENCE_SMOKE=" + json.dumps({
 }, sort_keys=True))
 sources = {
     "account_asset_management": ["test_draft_schedule"],
-    "partner_management": ["test_contact_references", "test_team_analytic"],
+    "partner_management": ["test_contact_references", "test_team_analytic", "test_sales_analytic_priority"],
     "sale_split_payment": ["test_collection_fees", "test_cash_custody", "test_payment_attachment"],
     "account_deferred_revenue": ["test_service_advance"],
     "sales_region_commission": ["test_commission", "test_accounting", "test_user_access", "test_target_tiers", "test_rule_setup"],
@@ -65,7 +65,7 @@ for addon, names in sources.items():
     for leaf in names:
         full_name = name + "." + leaf
         source = path / (leaf + ".py")
-        if leaf == "test_payment_attachment" or addon in ("workorder_service_components", "order_maintenance"):
+        if leaf in ("test_payment_attachment", "test_sales_analytic_priority") or addon in ("workorder_service_components", "order_maintenance"):
             source = Path(get_module_path(addon)) / "tests" / (leaf + ".py")
         spec = importlib.util.spec_from_file_location(full_name, source)
         module = importlib.util.module_from_spec(spec)
@@ -73,7 +73,7 @@ for addon, names in sources.items():
         spec.loader.exec_module(module)
         setattr(package, leaf, module)
 
-tools.config["test_tags"] = "asset_draft_schedule,contact_reference_types,team_analytic_sales,collection_fees_proof,payment_attachment,cash_custody_flow,service_advance_flow,/sales_region_commission,/workorder_service_components,/order_maintenance,website_release"
+tools.config["test_tags"] = "asset_draft_schedule,contact_reference_types,team_analytic_sales,sales_analytic_priority,collection_fees_proof,payment_attachment,cash_custody_flow,service_advance_flow,/sales_region_commission,/workorder_service_components,/order_maintenance,website_release"
 suite = loader.make_suite(list(sources), position="post_install")
 original_connect = socket.socket.connect
 

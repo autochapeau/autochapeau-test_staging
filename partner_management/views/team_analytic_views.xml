@@ -1,4 +1,26 @@
 <odoo>
+    <record id="product_category_sales_analytic_form" model="ir.ui.view">
+        <field name="name">product.category.sales.analytic.account</field>
+        <field name="model">product.category</field>
+        <field name="inherit_id" ref="product.product_category_form_view"/>
+        <field name="arch" type="xml">
+            <field name="parent_id" position="after">
+                <field name="sales_analytic_account_id" options="{'no_create': True}"/>
+            </field>
+        </field>
+    </record>
+    <record id="res_users_sales_analytic_form" model="ir.ui.view">
+        <field name="name">res.users.sales.analytic.account</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='preferences']/group" position="inside">
+                <group string="Sales Analytics" groups="base.group_system">
+                    <field name="sales_analytic_account_id" options="{'no_create': True}"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
     <record id="crm_team_analytic_form" model="ir.ui.view">
         <field name="name">crm.team.sales.analytic.account</field>
         <field name="model">crm.team</field>
