@@ -7,3 +7,6 @@ access_sale_extra_order_type_wizard_user,sale.extra.order.type.wizard.user,model
 access_sale_order_confirm_otp_wizard_user,sale.order.confirm.otp.wizard.user,model_sale_order_confirm_otp_wizard,base.group_user,1,1,1,1
 access_team_analytic_backfill_sales,team.analytic.backfill.sales,model_team_analytic_backfill,sales_team.group_sale_manager,1,1,1,1
 access_team_analytic_backfill_account,team.analytic.backfill.account,model_team_analytic_backfill,account.group_account_manager,1,1,1,1
+access_product_category_branch_analytic_reader,product.category.branch.analytic.reader,model_product_category_branch_analytic,analytic.group_analytic_accounting,1,0,0,0
+access_category_branch_analytic_wizard,category.branch.analytic.wizard,model_category_branch_analytic_wizard,analytic.group_analytic_accounting,1,1,1,1
+access_category_branch_analytic_wizard_line,category.branch.analytic.wizard.line,model_category_branch_analytic_wizard_line,analytic.group_analytic_accounting,1,1,1,1

@@ -28,4 +28,9 @@
         <field name="name">Agency Salesperson Access</field>
         <field name="category_id" ref="module_category_contact_partner_type"/>
     </record>
+    <record id="rule_product_category_branch_analytic_company" model="ir.rule">
+        <field name="name">Category branch analytics by company</field>
+        <field name="model_id" ref="model_product_category_branch_analytic"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
 </odoo>

@@ -1,4 +1,4 @@
-from odoo import _, api, fields, models
+from odoo import _, Command, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 
@@ -22,8 +22,79 @@ class ProductCategory(models.Model):
     sales_analytic_account_id = fields.Many2one(
         "account.analytic.account", string="Sales Analytic Account", company_dependent=True,
         domain=_sales_analytic_domain, groups="analytic.group_analytic_accounting",
-        help="Default analytic account for sales lines of this category in the current company.",
+        help="Category account used on sales orders without a branch.",
     )
+    branch_sales_analytic_ids = fields.One2many(
+        "product.category.branch.analytic", "category_id", string="Branch Accounts",
+        groups="analytic.group_analytic_accounting",
+    )
+
+    def _check_branch_analytic_configuration_access(self):
+        if not self.env.user.has_group("analytic.group_analytic_accounting") and not self.env.su:
+            raise AccessError(_("You need Analytic Accounting access to configure branch accounts."))
+        self.check_access_rights("write")
+        self.check_access_rule("write")
+
+    @api.model
+    def _sales_analytic_branch_domain(self, company):
+        return [("department_type", "=", "branche"), ("active", "=", True),
+                ("company_id", "in", [False, company.id])]
+
+    def action_configure_branch_analytics(self):
+        self.ensure_one()
+        self._check_branch_analytic_configuration_access()
+        company = self.env.company
+        branches = self.env["hr.department"].search(self._sales_analytic_branch_domain(company), order="name, id")
+        accounts = {
+            row.branch_id.id: row.account_id.id
+            for row in self.branch_sales_analytic_ids.filtered(lambda row: row.company_id == company)
+        }
+        wizard = self.env["category.branch.analytic.wizard"].create({
+            "category_id": self.id,
+            "company_id": company.id,
+            "line_ids": [
+                Command.create({
+                    "branch_id": branch.id,
+                    "account_id": accounts.get(branch.id),
+                    "original_account_id": accounts.get(branch.id),
+                })
+                for branch in branches
+            ],
+        })
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Branch Analytic Accounts"),
+            "res_model": wizard._name,
+            "res_id": wizard.id,
+            "view_mode": "form",
+            "target": "new",
+            "context": {"dialog_size": "large"},
+        }
+
+
+class ProductCategoryBranchAnalytic(models.Model):
+    _name = "product.category.branch.analytic"
+    _description = "Product Category Branch Analytic Account"
+    _order = "company_id, branch_id"
+    _rec_name = "branch_id"
+
+    category_id = fields.Many2one("product.category", required=True, ondelete="cascade", index=True)
+    company_id = fields.Many2one("res.company", required=True, ondelete="cascade", index=True)
+    branch_id = fields.Many2one("hr.department", string="Branch", required=True, ondelete="cascade")
+    account_id = fields.Many2one("account.analytic.account", string="Analytic Account", required=True, ondelete="cascade")
+
+    _sql_constraints = [
+        ("unique_category_company_branch", "unique(category_id, company_id, branch_id)",
+         "Each branch can have one analytic account per product category and company."),
+    ]
+
+    @api.constrains("branch_id", "company_id", "account_id")
+    def _check_company_accounts(self):
+        for row in self:
+            if not row.branch_id.filtered_domain(row.category_id._sales_analytic_branch_domain(row.company_id)):
+                raise ValidationError(_("Select an active branch from the configuration company."))
+            if not row.account_id.filtered_domain(_sales_analytic_domain(row.with_company(row.company_id))):
+                raise ValidationError(_("Select an active analytic account from the configuration company."))
 
 
 class ResUsers(models.Model):
@@ -32,7 +103,7 @@ class ResUsers(models.Model):
     sales_analytic_account_id = fields.Many2one(
         "account.analytic.account", string="Sales Analytic Account", company_dependent=True,
         domain=_sales_analytic_domain, groups="base.group_system",
-        help="Default analytic account for this salesperson when the product category has no account in the current company.",
+        help="Account used when the product category has no account for the order's branch.",
     )
 
 
@@ -83,22 +154,37 @@ class SaleOrderLine(models.Model):
         "account.analytic.account", readonly=True, copy=False,
     )
 
-    def _get_category_or_user_analytic_account(self):
+    def _get_category_or_user_analytic_account(self, branch_accounts):
         self.ensure_one()
         company = self.company_id or self.env.company
         line = self.sudo().with_company(company)
         domain = _sales_analytic_domain(line)
+        category = line.product_id.categ_id
+        branch = line.order_id.branch_id
+        category_account = (
+            branch_accounts.get((category.id, company.id, branch.id))
+            if branch else category.sales_analytic_account_id
+        )
         return (
-            line.product_id.categ_id.sales_analytic_account_id.filtered_domain(domain)
+            (category_account and category_account.filtered_domain(domain))
             or line.order_id.user_id.sales_analytic_account_id.filtered_domain(domain)
         )
 
-    @api.depends("order_id.partner_id", "product_id", "order_id.user_id", "order_id.company_id", "order_id.team_id",
+    @api.depends("order_id.partner_id", "product_id", "order_id.user_id", "order_id.company_id", "order_id.branch_id", "order_id.team_id",
                  "order_id.team_id.sales_analytic_account_id")
     def _compute_analytic_distribution(self):
         super()._compute_analytic_distribution()
-        for line in self.filtered(lambda item: not item.display_type):
-            preferred = line._get_category_or_user_analytic_account() if line.product_id else False
+        lines = self.filtered(lambda item: not item.display_type)
+        branch_accounts = {
+            (row.category_id.id, row.company_id.id, row.branch_id.id): row.account_id
+            for row in self.env["product.category.branch.analytic"].sudo().search([
+                ("category_id", "in", lines.product_id.categ_id.ids),
+                ("company_id", "in", (lines.company_id | self.env.company).ids),
+                ("branch_id", "in", lines.order_id.branch_id.ids),
+            ])
+        }
+        for line in lines:
+            preferred = line._get_category_or_user_analytic_account(branch_accounts) if line.product_id else False
             distribution, generated = line.order_id.team_id._merge_team_analytic_distribution(
                 line.analytic_distribution, line.company_id or line.env.company,
                 line.sales_category_user_analytic_account_id or line.sales_team_analytic_account_id,

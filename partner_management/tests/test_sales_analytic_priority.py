@@ -1,5 +1,5 @@
 from odoo import Command
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import Form, TransactionCase, tagged
 
 
 @tagged("post_install", "-at_install", "sales_analytic_priority")
@@ -7,10 +7,11 @@ class TestSalesAnalyticPriority(TransactionCase):
     def test_category_precedes_salesperson_and_invoice_preserves_selection(self):
         company = self.env.company
         plan = self.env["account.analytic.plan"].create({"name": "Sales priority test"})
-        category_account, user_account, team_account, order_account = self.env["account.analytic.account"].create([
+        accounts = self.env["account.analytic.account"].create([
             {"name": name, "plan_id": plan.id, "company_id": company.id}
-            for name in ("Category", "Salesperson", "Team", "Order")
+            for name in ("Category", "Salesperson", "Team", "Order", "First branch", "Second branch")
         ])
+        category_account, user_account, team_account, order_account, first_account, second_account = accounts
         other_plan = self.env["account.analytic.plan"].create({"name": "Independent allocation test"})
         other_account = self.env["account.analytic.account"].create({
             "name": "Independent allocation", "plan_id": other_plan.id, "company_id": company.id,
@@ -71,3 +72,44 @@ class TestSalesAnalyticPriority(TransactionCase):
             "invoice_line_ids": [Command.create(category_line._prepare_invoice_line(quantity=1))],
         })
         self.assertEqual(invoice.invoice_line_ids.analytic_distribution, expected)
+
+        first, second, unconfigured_branch = self.env["hr.department"].create([
+            {"name": name, "department_type": "branche", "company_id": company.id}
+            for name in ("First analytic branch", "Second analytic branch", "Unconfigured analytic branch")
+        ])
+        action = category.action_configure_branch_analytics()
+        wizard = self.env[action["res_model"]].browse(action["res_id"])
+        self.assertIn(first, wizard.line_ids.branch_id)
+        self.assertIn(second, wizard.line_ids.branch_id)
+        self.assertIn(unconfigured_branch, wizard.line_ids.branch_id)
+        wizard_branches = list(wizard.line_ids.mapped("branch_id"))
+        with Form(wizard, view="partner_management.category_branch_analytic_wizard_form") as form:
+            for branch, account in ((first, first_account), (second, second_account)):
+                with form.line_ids.edit(wizard_branches.index(branch)) as row:
+                    row.account_id = account
+        wizard.action_apply()
+        self.assertEqual(len(category.branch_sales_analytic_ids), 2)
+
+        order.write({"user_id": salesperson.id, "branch_id": first.id})
+        first_distribution = {str(first_account.id): 100, str(other_account.id): 100}
+        self.assertEqual(category_line.analytic_distribution, first_distribution)
+        self.assertEqual(category_line._prepare_invoice_line()["analytic_distribution"], first_distribution)
+        branch_invoice = self.env["account.move"].create({
+            **order._prepare_invoice(),
+            "invoice_line_ids": [Command.create(category_line._prepare_invoice_line(quantity=1))],
+        })
+        self.assertEqual(branch_invoice.invoice_line_ids.analytic_distribution, first_distribution)
+        order.branch_id = second
+        self.assertEqual(category_line.analytic_distribution, {str(second_account.id): 100, str(other_account.id): 100})
+        order.branch_id = unconfigured_branch
+        self.assertEqual(category_line.analytic_distribution, user_distribution)
+
+        action = category.action_configure_branch_analytics()
+        wizard = self.env[action["res_model"]].browse(action["res_id"])
+        first_line = wizard.line_ids.filtered(lambda row: row.branch_id == first)
+        self.assertEqual(first_line.account_id, first_account)
+        first_line.account_id = False
+        wizard.action_apply()
+        self.assertEqual(category.branch_sales_analytic_ids.branch_id, second)
+        order.branch_id = first
+        self.assertEqual(category_line.analytic_distribution, user_distribution)
