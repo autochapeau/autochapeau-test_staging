@@ -12,12 +12,14 @@ addons = ["partner_management"]
 modules = env["ir.module.module"].search([("name", "in", addons)])
 assert len(modules) == len(addons)
 for module in modules:
-    assert module.state == "installed" and module.latest_version == get_manifest(module.name)["version"]
+    assert module.state == "installed" and module.latest_version == get_manifest(module.name)["version"] == "17.0.1.6.13"
 
 for model, view, xpath in (
     ("res.users", "base.view_users_form", "//page[@name='preferences']//field[@name='sales_analytic_account_id']"),
     ("product.category", "product.product_category_form_view",
      "//page[@name='sales_analytics']//button[@name='action_configure_branch_analytics']"),
+    ("product.category", "product.product_category_form_view",
+     "//group[@name='category_default']/field[@name='sales_analytic_account_id']"),
     ("category.branch.analytic.wizard", "partner_management.category_branch_analytic_wizard_form",
      "//field[@name='line_ids']/tree[@editable='bottom']/field[@name='account_id']"),
 ):
