@@ -1160,6 +1160,37 @@ class TestServiceMaterials(TransactionCase):
         self.assertFalse(order.product_ids.product_id)
         self.assertEqual(order.product_ids.quantity, 0)
 
+    def test_preparation_quantity_unit_preserves_usage_and_suggestion(self):
+        self.right_config.component_ids.filtered(lambda component: component.product_id == self.liquid).quantity = 12
+        order = self._order()
+        order.write({"material_preparation_enabled": True, "state": "confirmed"})
+        line = order.product_ids.filtered(lambda line: line.product_id == self.liquid)
+        preparer = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
+                                 login="quantity_preparer",
+                                 groups="workorder_service_components.group_workshop_material_preparer")
+        request = self.env["car.workshop.preparation"].create({
+            "workorder_id": order.id, "task_id": line.source_task_id.id, "service_id": line.service_id.id,
+            "company_id": order.company_id.id, "user_id": preparer.id,
+            "line_ids": [Command.create({"material_line_id": line.id})],
+        }).with_user(preparer)
+        with Form(request, view="workorder_service_components.workshop_material_preparation_form") as form:
+            with form.line_ids.edit(0) as part:
+                part.quantity = 24
+                part.used_uom_id = self.dozens
+                self.assertAlmostEqual(part.quantity, 2)
+                self.assertAlmostEqual(part.suggested_qty, 1)
+                part.used_uom_id = self.unit
+                self.assertAlmostEqual(part.quantity, 24)
+                part.used_uom_id = self.dozens
+        self.assertEqual(line.used_uom_id, self.dozens)
+        self.assertAlmostEqual(line.quantity, 2)
+        self.assertAlmostEqual(request.line_ids.branch_available_qty, 100 / 12, places=4)
+        request.line_ids.used_uom_id = self.unit
+        self.assertAlmostEqual(line.quantity, 24)
+        self.assertAlmostEqual(line.suggested_qty, 12)
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            request.line_ids.used_uom_id = self.env.ref("uom.product_uom_meter")
+
     def test_appointment_preparation_and_role_scoped_execution(self):
         recipe = self._film_recipe()
         recipe.allowed_brand_ids = self.material_brand
@@ -1242,14 +1273,23 @@ class TestServiceMaterials(TransactionCase):
         line.write({"material_brand_id": self.material_brand.id, "product_id": without_stock.id})
         with self.assertRaises(UserError):
             request.with_user(preparer).action_mark_prepared()
+        half_stock_unit = self.env["uom.uom"].create({
+            "name": "Half film stock unit", "category_id": alternative.uom_id.category_id.id,
+            "uom_type": "smaller", "factor": 2, "rounding": .0002,
+        })
         with Form(request.with_user(preparer), view="workorder_service_components.workshop_material_preparation_form") as form:
             with form.line_ids.edit(0) as part:
                 part.product_id = alternative
                 part.actual_length_in = 16
+                part.used_uom_id = half_stock_unit
         self.assertEqual(line.actual_length_in, 16)
+        self.assertEqual(line.used_uom_id, half_stock_unit)
+        self.assertAlmostEqual(line.branch_available_qty, 6)
         self.env["stock.quant"]._update_available_quantity(alternative, self.warehouse.lot_stock_id, -3)
         self.warehouse.workshop_stock_warning_only = True
         request.with_user(preparer).action_mark_prepared()
+        with self.assertRaises(UserError):
+            line.used_uom_id = alternative.uom_id
         self.assertTrue(order.material_preparation_ready)
         self.assertTrue(line.material_stock_warning)
         self.assertIsNone(order.product_ids._onchange_warn_branch_stock())
@@ -1274,12 +1314,14 @@ class TestServiceMaterials(TransactionCase):
         balance = self.env["stock.quant"]._get_available_quantity(
             alternative, self.warehouse.lot_stock_id, allow_negative=True,
         )
-        self.assertAlmostEqual(balance, -line.quantity, places=6)
+        self.assertEqual(picking.move_ids.product_uom, half_stock_unit)
+        issued_stock_qty = half_stock_unit._compute_quantity(line.quantity, alternative.uom_id)
+        self.assertAlmostEqual(balance, -issued_stock_qty, places=6)
         self.env["stock.quant"]._update_available_quantity(alternative, self.warehouse.lot_stock_id, 3)
         simple_task.with_user(technician).action_start()
         simple_task.with_user(technician).action_finish()
         self.assertEqual(simple_task.state, "done")
-        self.assertAlmostEqual(self._available(alternative), 3 - order.product_ids.quantity, places=6)
+        self.assertAlmostEqual(self._available(alternative), 3 - issued_stock_qty, places=6)
         self.assertFalse(task.with_user(unrelated_reviewer).search([("id", "=", task.id)]))
         check = task.with_user(reviewer).qa_check_item_ids
         self.assertEqual(check.name, task_check.name)

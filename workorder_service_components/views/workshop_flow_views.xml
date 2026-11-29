@@ -50,7 +50,11 @@
                             <field name="actual_width_in" invisible="not product_id or usage_mode != 'roll'"/>
                             <field name="suggested_qty" invisible="not product_id or usage_mode != 'quantity'"/>
                             <field name="quantity" string="Actual Usage" invisible="not product_id" readonly="usage_mode == 'roll'"/>
-                            <field name="used_uom_id" invisible="not product_id" options="{'no_open': True}"/>
+                            <field name="product_uom_category_id" column_invisible="1"/>
+                            <field name="preview_uom_id" column_invisible="1"/>
+                            <field name="used_uom_id" invisible="not product_id" required="product_id"
+                                   domain="[('category_id', '=', product_uom_category_id)]"
+                                   options="{'no_create': True, 'no_open': True}"/>
                             <field name="lot_id" invisible="not product_id" domain="[('product_id', '=', product_id)]"
                                    options="{'no_create': True, 'no_open': True}" optional="show"/>
                             <field name="branch_available_qty" string="Available in Branch" invisible="not product_id"/>

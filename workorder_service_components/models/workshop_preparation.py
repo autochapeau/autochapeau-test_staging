@@ -1,5 +1,5 @@
 from odoo import _, api, fields, models
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 from .material_execution import _ISSUE_TOKEN
 
@@ -8,7 +8,8 @@ _MANAGER = "work_orders.group_workshop_manager"
 _PREPARER = "workorder_service_components.group_workshop_material_preparer"
 _PREPARATION_EDIT = object()
 _TASK_TRANSITION = object()
-_EDITABLE_MATERIAL = {"product_id", "material_brand_id", "actual_length_in", "actual_width_in", "quantity", "lot_id"}
+_EDITABLE_MATERIAL = {"product_id", "material_brand_id", "actual_length_in", "actual_width_in", "quantity",
+                      "used_uom_id", "lot_id"}
 
 
 class Appointment(models.Model):
@@ -269,7 +270,7 @@ class WorkOrderProduct(models.Model):
 
     def write(self, vals):
         if (
-            set(vals) & (_EDITABLE_MATERIAL | {"used_uom_id"})
+            set(vals) & _EDITABLE_MATERIAL
             and self.env.context.get("workshop_preparation_edit") is not _PREPARATION_EDIT
             and self.env.context.get("material_issue_token") is not _ISSUE_TOKEN
             and self.filtered(lambda line: line.source_component_id and line.workorder_id.material_preparation_enabled)
@@ -401,7 +402,9 @@ class WorkshopPreparationLine(models.Model):
     actual_width_in = fields.Float(related="material_line_id.actual_width_in", readonly=False)
     suggested_qty = fields.Float(related="material_line_id.suggested_qty")
     quantity = fields.Float(related="material_line_id.quantity", readonly=False)
-    used_uom_id = fields.Many2one(related="material_line_id.used_uom_id")
+    product_uom_category_id = fields.Many2one(related="product_id.uom_id.category_id")
+    used_uom_id = fields.Many2one(related="material_line_id.used_uom_id", readonly=False)
+    preview_uom_id = fields.Many2one("uom.uom", compute="_compute_preview_uom_id", compute_sudo=True)
     lot_id = fields.Many2one(related="material_line_id.lot_id", readonly=False)
     branch_available_qty = fields.Float(related="material_line_id.branch_available_qty")
     material_stock_warning = fields.Char(related="material_line_id.material_stock_warning")
@@ -413,7 +416,24 @@ class WorkshopPreparationLine(models.Model):
             self.product_id = False
             self.lot_id = False
 
-    @api.onchange("product_id", "actual_length_in", "actual_width_in", "quantity", "lot_id")
+    @api.depends("material_line_id.used_uom_id", "material_line_id.product_id.uom_id")
+    def _compute_preview_uom_id(self):
+        for row in self:
+            line = row.material_line_id
+            row.preview_uom_id = line.used_uom_id or line.product_id.uom_id
+
+    @api.onchange("product_id")
+    def _onchange_preparation_initial_quantity(self):
+        if self.product_id and self.usage_mode == "quantity" and not self.quantity:
+            self._check_preparation_read_access()
+            line = self._origin.sudo().material_line_id
+            if not line.product_id:
+                original_uom = line.used_uom_id
+                self.quantity = original_uom._compute_quantity(
+                    line.suggested_qty, self.preview_uom_id, round=False, raise_if_failure=False,
+                )
+
+    @api.onchange("product_id", "actual_length_in", "actual_width_in", "quantity", "used_uom_id", "lot_id")
     def _onchange_preparation_material(self):
         self._check_preparation_read_access()
         line = self._origin.sudo().material_line_id
@@ -422,16 +442,28 @@ class WorkshopPreparationLine(models.Model):
             self.material_stock_warning = False
             return
         product = self.product_id
+        uom = self.used_uom_id
+        if uom.category_id != product.uom_id.category_id:
+            uom = product.uom_id
+        self.used_uom_id = uom
+        if self.usage_mode == "quantity":
+            original_uom = line.used_uom_id or line.product_id.uom_id
+            self.suggested_qty = original_uom._compute_quantity(
+                line.suggested_qty, uom, round=False, raise_if_failure=False,
+            )
+            # The entered quantity may already be in an unsaved unit from an earlier edit.
+            if self.preview_uom_id != uom:
+                self.quantity = self.preview_uom_id._compute_quantity(
+                    self.quantity, uom, round=False, raise_if_failure=False,
+                )
+        self.preview_uom_id = uom
         preview_values = {"workorder_id": line.workorder_id.id, "product_id": product.id,
-                          "used_uom_id": (line.used_uom_id if line.usage_mode == "quantity" else product.uom_id).id,
-                          "quantity": self.quantity, "lot_id": self.lot_id.id}
+                          "used_uom_id": uom.id, "quantity": self.quantity, "lot_id": self.lot_id.id}
         preview = line.new(preview_values, origin=line)
         if self.usage_mode == "roll" and product.film_width_in and product.roll_length_m and product.uom_id.rounding <= 0.0001:
             preview.update({"film_width_in": product.film_width_in, "roll_length_m": product.roll_length_m})
             preview.quantity = preview._film_quantity(self.actual_length_in, self.actual_width_in)
             self.quantity = preview.quantity
-        elif self.usage_mode == "quantity" and not line.product_id:
-            preview.quantity = line.suggested_qty
         self.branch_available_qty = preview.branch_available_qty
         self.material_stock_warning = preview.material_stock_warning
         if preview.material_stock_warning and not preview.availability_warehouse_id.workshop_stock_warning_only:
@@ -457,11 +489,25 @@ class WorkshopPreparationLine(models.Model):
             if "product_id" in changes and product != line.product_id:
                 changes.setdefault("lot_id", False)
                 if line.usage_mode == "quantity":
-                    if product and line.used_uom_id and product.uom_id.category_id != line.used_uom_id.category_id:
-                        raise UserError(_("Choose a material compatible with the configured quantity unit."))
-                    if line.used_uom_id:
-                        changes["used_uom_id"] = line.used_uom_id.id
-                    changes.setdefault("quantity", line.suggested_qty if product and not line.product_id else line.quantity if product else 0)
+                    initial_qty = line.quantity if line.product_id else line.suggested_qty
+                    changes.setdefault("quantity", initial_qty if product else 0)
+            if not product and "used_uom_id" in changes:
+                raise UserError(_("Select a material before changing its unit."))
+            if product and {"product_id", "used_uom_id"} & changes.keys():
+                previous_uom = line.used_uom_id or line.product_id.uom_id
+                if line.usage_mode == "quantity" and previous_uom and previous_uom.category_id != product.uom_id.category_id:
+                    raise UserError(_("Choose a material compatible with the configured quantity unit."))
+                default_uom = previous_uom if line.usage_mode == "quantity" or product == line.product_id else product.uom_id
+                uom = self.env["uom.uom"].browse(changes.get("used_uom_id", default_uom.id)) or product.uom_id
+                if uom.category_id != product.uom_id.category_id:
+                    raise ValidationError(_("The material unit must match the product's unit category."))
+                changes["used_uom_id"] = uom.id
+                if line.usage_mode == "quantity" and uom != previous_uom:
+                    changes["suggested_qty"] = previous_uom._compute_quantity(line.suggested_qty, uom, round=False)
+                    if "quantity" not in vals:
+                        changes["quantity"] = previous_uom._compute_quantity(
+                            changes.get("quantity", line.quantity), uom, round=False,
+                        )
             if "product_id" in changes:
                 brand = changes.get("material_brand_id", line.material_brand_id.id)
                 if product and not brand:

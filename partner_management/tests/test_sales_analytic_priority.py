@@ -45,7 +45,7 @@ class TestSalesAnalyticPriority(TransactionCase):
             "name": "Analytic priority model", "brand_id": vehicle_brand.id,
         })
         vehicle = self.env["fleet.vehicle"].create({
-            "vin_sn": "QAANALYTIC20261129", "model_id": vehicle_model.id, "partner_id": customer.id,
+            "vin_sn": "QAANALYTIC261129", "model_id": vehicle_model.id, "partner_id": customer.id,
         })
         order = self.env["sale.order"].create({
             "partner_id": customer.id, "vehicle_id": vehicle.id, "order_type": "intern",
