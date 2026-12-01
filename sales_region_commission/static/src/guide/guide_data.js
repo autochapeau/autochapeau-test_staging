@@ -70,7 +70,7 @@ export const GUIDE_TOPICS = [
       intro: ['معالج مستقل لمسؤول العمولات لحساب السطور الناقصة ومراجعة السطور اللي محتاجة تصحيح إعداداتها.', 'An administrator wizard calculates missing historical entries and retries rows that need corrected setup.'],
       steps: [
         ['جهّز القواعد بتاريخ سريان يغطي الفواتير، واربط المندوب والفرق والفئات صح.', 'Prepare rules covering invoice dates and verify salesperson, team and category assignments.'],
-        ['حدد الشركة والفترة. Retry review يعيد محاولة السطور المحتاجة مراجعة. الحد الأقصى 500 فاتورة في الدفعة.', 'Choose the company and date range. Retry review retries unresolved rows. A batch is limited to 500 invoices.'],
+        ['حدد الشركة والفترة. Retry review يعيد محاولة السطور المحتاجة مراجعة. تقدر تختار سنة كاملة أو أي فترة.', 'Choose the company and date range. Retry review retries unresolved rows. You can select a full year or any date range.'],
         ['نفذ Calculate وراجع السجل. ابدأ بالفواتير الأصلية قبل المرتجعات في الفترات التالية، والعمولات القديمة المحسوبة بتفضل زي ما هي.', 'Run Calculate and inspect the ledger. Process original invoices before later-period credit notes. Existing calculated snapshots stay unchanged.'],
       ], tip: ['المعالج مش بيثبت قيود قديمة تلقائيًا. إثباتها من السجل محتاج Commission administrator وAccounting administrator، مع تفعيل الإعدادات.', 'The wizard never silently books historical accruals. Booking them from the ledger requires both Commission Administrator and Accounting Administrator, with accrual settings enabled.'] },
 ];

@@ -411,8 +411,8 @@ class CalculateWizard(models.TransientModel):
     _description = 'Calculate historical posted commissions'
 
     company_id = fields.Many2one('res.company', required=True, default=lambda self: self.env.company)
-    date_from = fields.Date(required=True, default=lambda self: fields.Date.context_today(self).replace(day=1))
-    date_to = fields.Date(required=True, default=fields.Date.context_today)
+    date_from = fields.Date(required=True, default=lambda self: fields.Date.context_today(self).replace(month=1, day=1))
+    date_to = fields.Date(required=True, default=lambda self: fields.Date.context_today(self).replace(month=12, day=31))
     retry_review = fields.Boolean(string='Retry entries needing review', default=True)
 
     def action_calculate(self):
@@ -421,16 +421,31 @@ class CalculateWizard(models.TransientModel):
             raise AccessError(_('Commission administrator access in this company is required.'))
         if self.date_to < self.date_from:
             raise ValidationError(_('Choose a valid date range.'))
-        moves = self.env['account.move'].sudo().search([
+        Move = self.env['account.move'].sudo()
+        Entry = self.env['sales.commission.entry'].sudo()
+        domain = [
             ('company_id', '=', self.company_id.id), ('state', '=', 'posted'),
-            ('move_type', 'in', ['out_invoice', 'out_refund']),
-            ('invoice_date', '>=', self.date_from), ('invoice_date', '<=', self.date_to),
-        ], order='move_type,invoice_date,id', limit=501)
-        if len(moves) > 500:
-            raise ValidationError(_('Select a smaller period (maximum 500 invoices per batch).'))
-        if self.retry_review:
-            self.env['sales.commission.entry'].sudo().search([('move_id', 'in', moves.ids), ('status', '=', 'review')]).unlink()
-        moves._snapshot_commissions()
+            '|',
+            '&', ('invoice_date', '>=', self.date_from), ('invoice_date', '<=', self.date_to),
+            '&', ('invoice_date', '=', False),
+            '&', ('date', '>=', self.date_from), ('date', '<=', self.date_to),
+        ]
+        # Process all invoices before any credit notes so their original snapshots are available.
+        for move_type in ('out_invoice', 'out_refund'):
+            last_id = 0
+            while True:
+                moves = Move.search(
+                    domain + [('move_type', '=', move_type), ('id', '>', last_id)],
+                    order='id', limit=200,
+                )
+                if not moves:
+                    break
+                if self.retry_review:
+                    Entry.search([('move_id', 'in', moves.ids), ('status', '=', 'review')]).unlink()
+                moves._snapshot_commissions()
+                last_id = moves[-1].id
+
         return {'type': 'ir.actions.act_window', 'name': _('Calculated commission entries'),
                 'res_model': 'sales.commission.entry', 'view_mode': 'tree,pivot,form',
-                'domain': [('move_id', 'in', moves.ids)]}
+                'domain': [('company_id', '=', self.company_id.id),
+                           ('date', '>=', self.date_from), ('date', '<=', self.date_to)]}
