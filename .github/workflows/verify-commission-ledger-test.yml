@@ -1,0 +1,72 @@
+name: Verify Commission Ledger on TEST
+on:
+  push:
+    branches: [codex/commission-ledger-test-verification]
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check active TEST code, installed module, legacy filter and health
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/admin/custom_addons
+          release=3a7400a32f6133c912e8b1f4d96c0f9972e827ae
+          git merge-base --is-ancestor "$release" HEAD
+          git diff --exit-code "$release" -- sales_region_commission/models/commission.py sales_region_commission/views/views.xml sales_region_commission/__manifest__.py
+          echo TEST_FEATURE_COMMIT_PRESENT=true
+          container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
+          test -n "$container"
+          sudo docker exec -i "$container" python3 - <<'PY'
+          import ast
+          import json
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          import psycopg2
+          from odoo.tools import config
+          config.parse_config([])
+          addon = Path('/mnt/extra-addons/sales_region_commission')
+          manifest = ast.literal_eval((addon / '__manifest__.py').read_text())
+          assert manifest['version'] == '17.0.6.3.0', manifest['version']
+          code = (addon / 'models/commission.py').read_text()
+          assert 'limit=501' not in code and 'last_id = moves[-1].id' in code
+          kwargs = {key: config['db_' + key] for key in ('host', 'port', 'user', 'password') if config['db_' + key]}
+          with psycopg2.connect(dbname='autochapeau_prod_test', connect_timeout=12, **kwargs) as connection:
+              connection.set_session(readonly=True)
+              with connection.cursor() as cursor:
+                  cursor.execute("SELECT state, latest_version FROM ir_module_module WHERE name=%s", ('sales_region_commission',))
+                  state, version = cursor.fetchone()
+                  assert (state, version) == ('installed', manifest['version']), (state, version)
+                  cursor.execute("SELECT a.context FROM ir_act_window a JOIN ir_model_data d ON d.res_id=a.id AND d.model='ir.actions.act_window' WHERE d.module=%s AND d.name=%s", ('sales_region_commission','entry_action'))
+                  ledger_context = ast.literal_eval(cursor.fetchone()[0] or '{}')
+                  assert not ledger_context.get('search_default_date')
+                  cursor.execute("SELECT COALESCE(v.arch_db->>'en_US', v.arch_db->>'ar_001') FROM ir_ui_view v JOIN ir_model_data d ON d.res_id=v.id AND d.model='ir.ui.view' WHERE v.active AND d.module=%s AND d.name=%s", ('sales_region_commission','entry_search'))
+                  search = ET.fromstring(cursor.fetchone()[0])
+                  assert search.find("./filter[@name='date']").get('default_period') is None
+                  month = search.find(".//filter[@name='month']")
+                  assert ast.literal_eval(month.get('context'))['group_by'] == 'date:month'
+          with urllib.request.urlopen('http://127.0.0.1:8069/web/health', timeout=15) as response:
+              assert response.status == 200
+              assert json.load(response)['status'] == 'pass'
+          print('TEST_COMMISSION_MODULE=installed:' + version)
+          print('TEST_COMMISSION_AUTOMATIC_YEAR_FILTER=absent')
+          print('TEST_COMMISSION_GROUP_BY_MONTH=present')
+          print('TEST_COMMISSION_BATCH_PROCESSING=present')
+          print('TEST_HTTP_HEALTH=pass')
+          PY
+          REMOTE
