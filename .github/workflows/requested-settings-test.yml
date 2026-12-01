@@ -1,0 +1,64 @@
+name: Deploy requested operational settings to TEST
+on:
+  push:
+    branches: [codex/requested-settings-test]
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Upgrade and check TEST settings
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/admin/custom_addons
+          git diff --quiet -- sale_split_payment user_branch_operations
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          git merge --ff-only FETCH_HEAD
+          sudo -n python3 - <<'PY'
+          import importlib.util
+          import shlex
+          from pathlib import Path
+          path = Path(".github/scripts/odoo_maintenance.py")
+          spec = importlib.util.spec_from_file_location("maintenance", path)
+          maintenance = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(maintenance)
+          original = maintenance.migration_spec
+          def migration_spec(*args, **kwargs):
+              result = original(*args, **kwargs)
+              container = result["TaskTemplate"]["ContainerSpec"]
+              upgrade = shlex.join(container["Command"] + container["Args"])
+              checks = "odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/requested_settings_checks.py"
+              container.update(Command=["sh"], Args=["-c", upgrade + " && " + checks])
+              return result
+          maintenance.migration_spec = migration_spec
+          maintenance.deploy(
+              maintenance.Docker(), "autochapeau_staging_odoo_odoo", "autochapeau_prod_test",
+              "sale_split_payment,user_branch_operations",
+              Path(".git/requested-settings-maintenance.json"),
+          )
+          PY
+          container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
+          test -n "$container"
+          for attempt in $(seq 1 20); do
+            if sudo docker exec "$container" python3 -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8069/web/health',timeout=10).status==200"; then
+              echo TEST_REQUESTED_SETTINGS_HEALTH=pass
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+          REMOTE
