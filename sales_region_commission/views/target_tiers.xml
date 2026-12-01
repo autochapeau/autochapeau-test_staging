@@ -35,7 +35,7 @@
                 <field name="apply_discount_adjustment"/>
             </field>
             <xpath expr="//div[hasclass('alert-info')]" position="replace">
-                <div class="alert alert-info">Select multiple salespeople or one sales team. Personal rules override team defaults for the same category. Each achievement tier specifies a product or service category and its rate. Achievement uses the invoice salesperson's individual target and posted sales for that period. Choose Calculation method first. Fixed percentage uses one category/rate; Target achievement tiers uses the table below. Switching methods never deletes your tiers automatically. Posted snapshots retain their rate. Discount adjustment: 0% → +20%, 1–10% → unchanged, 10.01–20% → −25%; other discounts require review.</div>
+                <div class="alert alert-info">Select multiple salespeople or one sales team. Personal rules override team defaults for the same category. Each achievement tier specifies a product or service category and its rate. Achievement uses the invoice salesperson's individual target and posted sales for that period. Choose Calculation method first. Fixed percentage uses one category/rate; Target achievement tiers uses the table below. Switching methods never deletes your tiers automatically. Posted snapshots retain their rate. Discount adjustment: 0% → +20%, up to 20% → unchanged, above 20% → −25%; negative discounts require review.</div>
                 <div class="alert alert-warning" invisible="calculation_method != 'fixed' or not tier_ids">This rule still has achievement tiers. Remove them explicitly below before saving Fixed percentage. No tiers are deleted automatically.</div>
                 <separator string="Achievement Tiers" invisible="calculation_method != 'tiers' and not tier_ids"/>
                 <field name="tier_ids" nolabel="1" invisible="calculation_method != 'tiers' and not tier_ids" context="{'default_kind': 'product'}">
@@ -68,7 +68,7 @@
             <field name="currency_id" invisible="1"/><field name="amount"/></group></group>
             <div class="alert alert-info">Choose a calendar period or Custom date range. For a custom period, enter Date From and Date To yourself. The amount and individual shares are for the full inclusive period, not a monthly amount. Periods for the same team must not overlap. Shares must add up to the total before tiered commissions can be calculated. Calendar dashboards allocate custom targets by covered days for reporting only.</div>
             <field name="member_target_ids"><tree editable="bottom"><field name="company_id" column_invisible="True"/><field name="user_id"/>
-                <field name="currency_id" column_invisible="True"/><field name="amount" sum="Individual targets"/></tree></field>
+                <field name="currency_id" column_invisible="True"/><field name="amount" sum="Individual targets"/><field name="discount_target_increase" readonly="1"/><field name="effective_amount" readonly="1"/></tree></field>
             <group string="Target notes"><field name="notes" nolabel="1" colspan="2" class="w-100" placeholder="Explain the target, allocation or any agreed exceptions..."/></group>
         </sheet></form></field>
     </record>

@@ -1,9 +1,9 @@
 {
     'name': 'Sales Commission Studio',
-    'version': '17.0.6.3.0',
+    'version': '17.0.6.4.0',
     'license': 'LGPL-3',
-    'depends': ['sale_management', 'account', 'commission'],
-    'data': ['security/security.xml', 'security/ir.model.access.csv', 'views/views.xml', 'views/target_tiers.xml', 'views/accounting.xml', 'views/res_users.xml', 'views/guide.xml'],
+    'depends': ['sale_management', 'account', 'commission', 'sale_discount_limit'],
+    'data': ['security/security.xml', 'security/ir.model.access.csv', 'views/views.xml', 'views/target_tiers.xml', 'views/accounting.xml', 'views/res_users.xml', 'views/guide.xml', 'views/discount_target.xml'],
     'assets': {'web.assets_backend': [
         'sales_region_commission/static/src/dashboard.js',
         'sales_region_commission/static/src/dashboard.xml',

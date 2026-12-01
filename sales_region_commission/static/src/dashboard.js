@@ -56,6 +56,12 @@ export class CommissionDashboard extends Component {
     openLedger(extra = []) {
         return this.action.doAction({ type: 'ir.actions.act_window', name: _t('Commission ledger'), res_model: 'sales.commission.entry', views: [[false, 'list'], [false, 'form'], [false, 'pivot']], domain: [...this.state.data.domain, ...extra] });
     }
+    openDiscountOrder(adjustment) {
+        return this.action.doAction({
+            type: 'ir.actions.act_window', res_model: 'sale.order',
+            res_id: adjustment.id, views: [[false, 'form']], target: 'current',
+        });
+    }
     openReview() { return this.openLedger([['status', '=', 'review']]); }
     openPerson(person) { return this.openLedger([['user_id', '=', person.id]]); }
     openRules() { return this.action.doAction('sales_region_commission.rule_action'); }

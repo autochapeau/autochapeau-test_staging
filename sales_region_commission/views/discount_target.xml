@@ -1,0 +1,20 @@
+<odoo>
+    <record id="order_discount_target_form" model="ir.ui.view">
+        <field name="name">sale.order.discount.target.increase</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='other_information']" position="inside">
+                <group string="Commission Target Increase" groups="sales_region_commission.group_user">
+                    <field name="commission_company_currency_id" invisible="1"/>
+                    <field name="commission_discount_limit_saved" invisible="1"/>
+                    <field name="commission_discount_limit" readonly="1" invisible="not commission_discount_limit_saved"/>
+                    <field name="commission_discount_target_amount" readonly="1"/>
+                    <div class="text-warning" invisible="not discount_approved or commission_discount_limit_saved">
+                        Historical approval: the salesperson's discount allowance requires verification.
+                    </div>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>

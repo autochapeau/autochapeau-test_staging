@@ -296,6 +296,12 @@ class Entry(models.Model):
                     else lengths[target.period_type] * calendar.monthrange(cursor.year, cursor.month)[1])
                 target_total += values[target.id] / divisor
             cursor += timedelta(days=1)
+        adjustment_orders = self._discount_target_orders(
+            start, end, self.env.company,
+            user=self.env.user if personal else False,
+            teams=selected._commission_descendants() if team_id else False,
+        )
+        target_increase = sum(adjustment_orders.mapped("commission_discount_target_amount"))
         totals = self.read_group(domain, ['base:sum', 'amount:sum'], [], lazy=False)
         total = totals[0] if totals else {}
         people = self.read_group(domain, ['base:sum', 'amount:sum', 'user_id'], ['user_id'], lazy=False)
@@ -303,7 +309,16 @@ class Entry(models.Model):
         daily = self.read_group(domain, ['base:sum', 'amount:sum'], ['date:day'], lazy=False)
         return {'month': str(start), 'period_type': period_type, 'date_end': str(end), 'currency': self.env.company.currency_id.name,
                 'net': total.get('base', 0), 'commission': total.get('amount', 0),
-                'target': self.env.company.currency_id.round(target_total), 'review': self.search_count(domain + [('status', '=', 'review')]),
+                'base_target': self.env.company.currency_id.round(target_total),
+                'target_increase': target_increase,
+                'target': self.env.company.currency_id.round(target_total + target_increase),
+                'target_adjustments': [{
+                    'id': order.id, 'name': order.name, 'salesperson': order.user_id.name,
+                    'date': str(fields.Date.to_date(order.date_order)),
+                    'allowed_discount': order.commission_discount_limit,
+                    'discount': order.discount_max_percent,
+                    'amount': order.commission_discount_target_amount,
+                } for order in adjustment_orders], 'review': self.search_count(domain + [('status', '=', 'review')]),
                 'count': self.search_count(domain), 'refunds': -sum(r['base'] for r in self.read_group(domain + [('base', '<', 0)], ['base:sum'], [], lazy=False)),
                 'teams': [{'id': t.id, 'name': t.display_name} for t in teams.sorted('name')],
                 'people': [{'id': p['user_id'][0] if p['user_id'] else False, 'name': p['user_id'][1] if p['user_id'] else _('Unassigned'), 'net': p['base'], 'amount': p['amount']} for p in people],

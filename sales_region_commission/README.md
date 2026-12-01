@@ -89,3 +89,11 @@ Region manager scope is the union of Sales Team Leader teams, optional explicit 
 The user tab distinguishes **Automatic teams from Team Leader** (read-only) from **Additional managed regions / teams** (optional). Clearing additional assignments does not remove automatic leadership. Removing the commission manager role revokes regional access even if team assignments remain.
 
 All nine Guide chapters are readable by every app user. Each chapter has screen instructions, a field/metric reference, a worked example and practical FAQ; Overview also provides a setup checklist. Examples cover discounts and VAT, mixed product/service rates, dated rule changes, partial/FX refunds, target rollups, role and leader scope, debit/credit accruals, and historical retry. Only permitted screens have Open screen links. Static examples never query business data.
+
+## Approved excess discounts and targets
+
+An approved discount above the salesperson's permitted limit adds a monetary amount to the individual target. Each eligible product/service line uses its value before discount and tax multiplied by the excess percentage. For a permitted 10% discount, an approved 25% discount on a pre-discount, untaxed value of SAR 10,000 adds SAR 1,500. Fixed discount lines are allocated across the eligible lines in proportion to their pre-discount untaxed values.
+
+The salesperson's permitted percentage is saved when the discount is approved. New approved, confirmed orders contribute once to the period containing their confirmation date. Multiple orders add their monetary increases together. Cancellation removes the contribution and reconfirmation restores it without duplication. Amounts use company currency at the order date. Existing approvals without a saved permitted percentage contribute zero because their historical allowance cannot be inferred safely.
+
+The dashboard shows the base target, the extra amount, the adjusted target and the contributing orders. Individual target shares and achievement tiers use the adjusted target. Original target allocations and posted commission snapshots retain their saved values. With Customer Discount Adjustment enabled, a zero discount increases the commission by 20%, discounts above zero through 20% retain the full rate, and discounts above 20% pay 75% of the rate.

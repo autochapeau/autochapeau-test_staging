@@ -323,12 +323,12 @@ class TestTargetTiers(TestCommissionStudio):
 
     def test_discount_adjustment_uses_approved_meaning(self):
         self.rule.apply_discount_adjustment = True
-        for discount, expected in ((0, 12), (1, 10), (10, 10), (10.01, 7.5), (20, 7.5)):
+        for discount, expected in ((0, 12), (0.5, 10), (1, 10), (10, 10), (10.01, 10), (20, 10), (20.01, 7.5), (30, 7.5)):
             move = self.invoice(price=100, discount=discount)
             move.action_post()
             self.assertAlmostEqual(self.entries(move).rate, expected)
             self.assertAlmostEqual(self.entries(move).amount, move.company_id.currency_id.round(move.amount_untaxed * expected / 100))
-        move = self.invoice(discount=30)
+        move = self.invoice(discount=-1)
         move.action_post()
         self.assertEqual(self.entries(move).status, "review")
         self.assertEqual(self.entries(move).amount, 0)

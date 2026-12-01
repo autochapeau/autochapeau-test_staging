@@ -209,7 +209,7 @@ class Rule(models.Model):
         return super().write(vals)
 
     apply_discount_adjustment = fields.Boolean(string="Apply Customer Discount Adjustment",
-        help="0% discount increases commission by 20%; 1–10% leaves it unchanged; 10.01–20% reduces it by 25%. Other discounts require review.")
+        help="0% discount increases commission by 20%; discounts up to 20% leave it unchanged; discounts above 20% reduce it by 25%. Negative discounts require review.")
     personal_target = fields.Monetary(string="Selected Period Target Total", compute="_compute_personal_target", currency_field="currency_id",
         help="Full individual target shares overlapping Date From / Date To, without proration. If Date To is empty, show targets covering Date From. Each invoice still uses its own target period.")
     currency_id = fields.Many2one(related="company_id.currency_id")
@@ -256,7 +256,7 @@ class Rule(models.Model):
                 ("sale_line_ids.order_id.user_id", "=", user.id), ("sale_line_ids.order_id.team_id", "=", team.id)])
             lines = lines.filtered(lambda item: not getattr(item, "is_service_advance", False)
                 and item.sale_line_ids.order_id.user_id == user and item.sale_line_ids.order_id.team_id == team)
-            personal_target = shares.amount
+            personal_target = shares.effective_amount
             achievement = float_round(-sum(lines.mapped("balance")) / personal_target * 100, precision_digits=2)
             product = line.product_id
             kind = 'service' if product.detailed_type == 'service' else 'product'
@@ -269,9 +269,9 @@ class Rule(models.Model):
             discount = float_round(line.discount, precision_digits=2)
             if discount == 0:
                 rate *= 1.2
-            elif 1 <= discount <= 10:
+            elif 0 < discount <= 20:
                 pass
-            elif 10.01 <= discount <= 20:
+            elif discount > 20:
                 rate *= .75
             else:
                 return False, achievement, personal_target, _("Customer discount is outside the configured adjustment bands; review the commission.")
