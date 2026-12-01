@@ -23,6 +23,26 @@ class SaleOrder(models.Model):
         help="Branch related to the order.",
     )
 
+    @api.onchange("user_id")
+    def _onchange_salesperson_branch(self):
+        branch = self.user_id.sudo().branch_id
+        if branch and (not branch.company_id or branch.company_id == self.company_id):
+            self.branch_id = branch
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        prepared = []
+        for values in vals_list:
+            values = dict(values)
+            if "branch_id" not in values and values.get("user_id"):
+                user = self.env["res.users"].browse(values["user_id"])
+                branch = user.sudo().branch_id
+                company = self.env["res.company"].browse(values.get("company_id")) or self.env.company
+                if branch and (not branch.company_id or branch.company_id == company):
+                    values["branch_id"] = branch.id
+            prepared.append(values)
+        return super().create(prepared)
+
     def _prepare_invoice(self):
         values = super()._prepare_invoice()
         values["branch_id"] = self.branch_id.id

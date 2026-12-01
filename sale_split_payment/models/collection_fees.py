@@ -11,21 +11,40 @@ class AccountJournal(models.Model):
     )
     collection_fee_enabled = fields.Boolean(string="Deduct Collection Fees")
     collection_fee_percent = fields.Float(string="Collection Fee %", digits=(16, 4))
+    collection_fee_fixed = fields.Monetary(string="Fixed Collection Fee", currency_field="collection_fee_currency_id")
+    collection_fee_maximum = fields.Monetary(
+        string="Maximum Collection Fee", currency_field="collection_fee_currency_id",
+        help="Maximum fee before tax. Zero leaves the fee uncapped.",
+    )
+    collection_fee_currency_id = fields.Many2one(
+        "res.currency", compute="_compute_collection_fee_currency",
+    )
+
+    @api.depends("currency_id", "company_id.currency_id")
+    def _compute_collection_fee_currency(self):
+        for journal in self:
+            journal.collection_fee_currency_id = journal.currency_id or journal.company_id.currency_id
+
     collection_fee_tax_percent = fields.Float(string="Tax on Fee %", digits=(16, 4), default=15)
     collection_fee_account_id = fields.Many2one("account.account", string="Collection Fee Account", check_company=True)
     collection_fee_tax_account_id = fields.Many2one("account.account", string="Fee Tax Account", check_company=True)
 
     @api.constrains("collection_fee_enabled", "collection_fee_percent", "collection_fee_tax_percent",
+                    "collection_fee_fixed", "collection_fee_maximum",
                     "collection_fee_account_id", "collection_fee_tax_account_id", "type", "default_account_id")
     def _check_collection_fees(self):
         for journal in self:
+            if journal.collection_fee_fixed < 0 or journal.collection_fee_maximum < 0:
+                raise ValidationError(_("Fixed and maximum collection fees must be zero or positive."))
             if not journal.collection_fee_enabled:
                 continue
             if journal.type not in ("bank", "cash"):
                 raise ValidationError(_("Collection fees are only available on bank and cash journals."))
-            if not (0 < journal.collection_fee_percent < 100 and 0 <= journal.collection_fee_tax_percent <= 100):
-                raise ValidationError(_("Use a positive fee below 100% and a tax rate between 0 and 100%."))
-            if journal.collection_fee_percent * (1 + journal.collection_fee_tax_percent / 100) >= 100:
+            if not (0 <= journal.collection_fee_percent < 100 and 0 <= journal.collection_fee_tax_percent <= 100):
+                raise ValidationError(_("Use a fee rate from 0% to below 100% and a tax rate between 0% and 100%."))
+            if not journal.collection_fee_percent and not journal.collection_fee_fixed:
+                raise ValidationError(_("Set a percentage or a fixed collection fee."))
+            if not journal.collection_fee_maximum and journal.collection_fee_percent * (1 + journal.collection_fee_tax_percent / 100) >= 100:
                 raise ValidationError(_("The fee and its tax must leave a positive net collection."))
             if not journal.collection_fee_account_id or (journal.collection_fee_tax_percent and not journal.collection_fee_tax_account_id):
                 raise ValidationError(_("Configure the fee account and, when applicable, the fee tax account."))
@@ -47,6 +66,8 @@ class AccountMoveLine(models.Model):
 class AccountPayment(models.Model):
     _inherit = "account.payment"
 
+    collection_fee_fixed = fields.Monetary(readonly=True, copy=False)
+    collection_fee_maximum = fields.Monetary(readonly=True, copy=False)
     collection_fee_percent = fields.Float(readonly=True, copy=False, digits=(16, 4))
     collection_fee_tax_percent = fields.Float(readonly=True, copy=False, digits=(16, 4))
     collection_fee_account_id = fields.Many2one("account.account", readonly=True, copy=False, check_company=True)
@@ -58,7 +79,7 @@ class AccountPayment(models.Model):
                                         string="Payment Attachment", copy=True)
     transfer_proof_required = fields.Boolean(compute="_compute_transfer_proof_required")
 
-    _collection_snapshot_fields = {"collection_fee_percent", "collection_fee_tax_percent",
+    _collection_snapshot_fields = {"collection_fee_fixed", "collection_fee_maximum", "collection_fee_percent", "collection_fee_tax_percent",
                                    "collection_fee_account_id", "collection_fee_tax_account_id"}
 
     @api.depends("journal_id.require_payment_attachment")
@@ -66,11 +87,15 @@ class AccountPayment(models.Model):
         for payment in self:
             payment.transfer_proof_required = payment.journal_id.require_payment_attachment
 
-    @api.depends("amount", "currency_id", "collection_fee_percent", "collection_fee_tax_percent")
+    @api.depends("amount", "currency_id", "collection_fee_percent", "collection_fee_tax_percent",
+                 "collection_fee_fixed", "collection_fee_maximum")
     def _compute_collection_amounts(self):
         for payment in self:
             currency = payment.currency_id or payment.company_id.currency_id
-            fee = currency.round(payment.amount * payment.collection_fee_percent / 100)
+            fee = payment.amount * payment.collection_fee_percent / 100 + payment.collection_fee_fixed
+            if payment.collection_fee_maximum:
+                fee = min(fee, payment.collection_fee_maximum)
+            fee = currency.round(fee)
             tax = currency.round(fee * payment.collection_fee_tax_percent / 100)
             payment.collection_fee_amount = fee
             payment.collection_fee_tax_amount = tax
@@ -81,7 +106,16 @@ class AccountPayment(models.Model):
         enabled = (journal.collection_fee_enabled and values.get("payment_type", "inbound") == "inbound"
                    and values.get("partner_type", "customer") == "customer" and not values.get("is_internal_transfer")
                    and not values.get("destination_journal_id"))
+        source_currency = journal.currency_id or journal.company_id.currency_id
+        currency = self.env["res.currency"].browse(values.get("currency_id")) or source_currency
+        payment_date = fields.Date.to_date(values.get("date")) or fields.Date.context_today(self)
+        fixed = source_currency._convert(journal.collection_fee_fixed, currency, journal.company_id, payment_date) if enabled else 0
+        maximum = source_currency._convert(journal.collection_fee_maximum, currency, journal.company_id, payment_date) if enabled else 0
+        if enabled and journal.collection_fee_maximum and currency.is_zero(maximum):
+            raise ValidationError(_("The maximum fee rounds to zero in the payment currency."))
         return {
+            "collection_fee_fixed": fixed,
+            "collection_fee_maximum": maximum,
             "collection_fee_percent": journal.collection_fee_percent if enabled else 0,
             "collection_fee_tax_percent": journal.collection_fee_tax_percent if enabled else 0,
             "collection_fee_account_id": journal.collection_fee_account_id.id if enabled else False,
@@ -189,12 +223,13 @@ class AccountPayment(models.Model):
                     new = fields.Date.to_date(new)
                 if old != new:
                     raise UserError(_("Reset a collection payment to draft before changing its financial details."))
-        if {"journal_id", "payment_type", "partner_type", "is_internal_transfer"}.intersection(vals):
+        if {"journal_id", "payment_type", "partner_type", "is_internal_transfer", "currency_id", "date"}.intersection(vals):
             for payment in self:
                 values = dict(vals)
                 journal = self.env["account.journal"].browse(vals.get("journal_id", payment.journal_id.id))
-                config = {key: vals.get(key, payment[key]) for key in ("payment_type", "partner_type", "is_internal_transfer")}
-                changed = journal != payment.journal_id or any(config[key] != payment[key] for key in config)
+                config = {key: vals.get(key, payment[key]) for key in ("payment_type", "partner_type", "is_internal_transfer", "date")}
+                config["currency_id"] = vals.get("currency_id", payment.currency_id.id)
+                changed = journal != payment.journal_id or any(config[key] != (payment[key].id if key == "currency_id" else payment[key]) for key in config)
                 if changed:
                     values.update(payment._collection_snapshot_values(journal, config))
                 super(AccountPayment, payment).write(values)
