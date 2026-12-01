@@ -1,4 +1,4 @@
-name: Deploy requested operational settings to TEST
+name: Deploy daily commission and operational changes to TEST
 on:
   push:
     branches: [codex/requested-settings-test]
@@ -25,7 +25,7 @@ jobs:
           ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
-          git diff --quiet -- sale_split_payment user_branch_operations
+          git diff --quiet -- sale_split_payment user_branch_operations sales_region_commission
           git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
           git merge --ff-only FETCH_HEAD
           sudo -n python3 - <<'PY'
@@ -41,13 +41,13 @@ jobs:
               result = original(*args, **kwargs)
               container = result["TaskTemplate"]["ContainerSpec"]
               upgrade = shlex.join(container["Command"] + container["Args"])
-              checks = "odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/requested_settings_checks.py"
+              checks = "DAILY_RELEASE_DB=autochapeau_prod_test odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/daily_release_checks.py"
               container.update(Command=["sh"], Args=["-c", upgrade + " && " + checks])
               return result
           maintenance.migration_spec = migration_spec
           maintenance.deploy(
               maintenance.Docker(), "autochapeau_staging_odoo_odoo", "autochapeau_prod_test",
-              "sale_split_payment,user_branch_operations",
+              "sale_split_payment,user_branch_operations,sales_region_commission",
               Path(".git/requested-settings-maintenance.json"),
           )
           PY
