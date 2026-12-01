@@ -22,7 +22,7 @@ try:
         'assert env.cr.dbname == "autochapeau_prod_test"',
         'assert env.cr.dbname == os.environ["DAILY_RELEASE_DB"]',
     )
-    exec(compile(settings_source, str(root / "requested_settings_checks.py"), "exec"))
+    exec(compile(settings_source, str(root / "requested_settings_checks.py"), "exec"), {"env": env, "os": os})
     package_name = "odoo.addons.sales_region_commission.tests"
     package = types.ModuleType(package_name)
     package.__path__ = [str(root / "addon_tests/sales_region_commission")]
