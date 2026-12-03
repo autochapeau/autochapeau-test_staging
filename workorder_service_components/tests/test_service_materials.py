@@ -614,7 +614,7 @@ class TestServiceMaterials(TransactionCase):
         empty_service = self.env["product.product"].create({
             "name": "Empty initial service", "detailed_type": "service",
         })
-        agency = self.env["res.partner"].create({"name": "Material test agency", "is_company": True})
+        agency = self.env["res.partner"].create({"name": "Material test agency"})
         agency_salesperson = self.env["res.partner"].create({
             "name": "Material test agency salesperson", "parent_id": agency.id,
         })
