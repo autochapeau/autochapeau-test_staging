@@ -182,7 +182,7 @@ def run_migration(docker, migration_id, seconds=900):
     try:
         wait_until(finished, seconds, "Odoo maintenance task")
     finally:
-        subprocess.run(["docker", "service", "logs", "--raw", "--tail", "100", migration_id],
+        subprocess.run(["docker", "service", "logs", "--raw", "--tail", "1000", migration_id],
                        check=False, timeout=30)
 
 
