@@ -19,7 +19,7 @@ class ProductProduct(models.Model):
     material_brand_id = fields.Many2one("car.material.brand", string="Material Brand", ondelete="restrict")
     film_width_in = fields.Float(string="Film Width (in)", digits=(16, 4))
     roll_length_m = fields.Float(string="Roll Length (m)", digits=(16, 4),
-        help="Physical length represented by ONE stock unit. For ROLL 15 m enter 15; for a stock unit of one metre enter 1.")
+        help="Physical length of the full roll. Consumption uses the configured length units, not this value.")
     material_total_length_in = fields.Float(string="Total Car Length Budget (in)", digits=(16, 4))
     material_total_width_in = fields.Float(string="Total Car Width Budget (in)", digits=(16, 4))
     material_tolerance_in = fields.Float(string="Part Tolerance (in)", default=5, digits=(16, 4))
@@ -137,7 +137,50 @@ class WorkOrderProduct(models.Model):
     roll_length_m = fields.Float(string="Roll Length (m)", readonly=True, digits=(16, 4))
     allowed_brand_ids = fields.Many2many("car.material.brand", string="Allowed Brands")
     material_brand_id = fields.Many2one("car.material.brand", string="Brand", ondelete="restrict")
+    available_brand_ids = fields.Many2many("car.material.brand", compute="_compute_available_brands")
+    quantity_manual = fields.Boolean(readonly=True, copy=False)
     dimension_warning = fields.Char(string="Measurement Warning", compute="_compute_dimension_warning")
+
+    @api.depends("material_category_id", "company_id")
+    def _compute_available_brands(self):
+        for line in self:
+            domain = [("detailed_type", "=", "product"), ("material_brand_id", "!=", False),
+                      ("company_id", "in", [False, (line.company_id or self.env.company).id])]
+            if line.material_category_id:
+                domain.append(("categ_id", "child_of", line.material_category_id.id))
+            line.available_brand_ids = self.env["product.product"].search(domain).material_brand_id.filtered("active")
+
+    @api.constrains("material_category_id", "material_brand_id")
+    def _check_category_brand(self):
+        for line in self:
+            if (line.material_category_id and line.material_brand_id
+                    and line.material_brand_id not in line.available_brand_ids):
+                raise ValidationError(_("Choose a brand with a material in the configured category or its subcategories."))
+
+    def _film_length_unit(self):
+        """Resolve physical length within custom or standard length categories."""
+        self.ensure_one()
+        units = self.env["uom.uom"].with_context(active_test=False, lang="en_US").search([
+            ("category_id", "=", self.product_id.uom_id.category_id.id)])
+        for names, metres in (({"in", "inch", "inches", "انش", "إنش", "بوصة"}, .0254),
+                              ({"m", "meter", "meters", "metre", "metres", "متر"}, 1)):
+            unit = units.filtered(lambda u: u.name.strip().lower() in names)[:1]
+            if unit:
+                return unit, metres
+        raise ValidationError(_("Film materials need an Inch (In) or Metre (M) unit in their unit category with correct conversion ratios."))
+
+    def _film_used_length_m(self):
+        self.ensure_one()
+        if not self.product_id:
+            return 0
+        unit, metres = self._film_length_unit()
+        return (self.used_uom_id or self.product_id.uom_id)._compute_quantity(self.quantity, unit, round=False) * metres
+
+    def _film_used_area_m2(self):
+        self.ensure_one()
+        if self.quantity_manual:
+            return self._film_used_length_m() * self.film_width_in * .0254
+        return self.actual_length_in * self.actual_width_in * .0254 ** 2
 
     @api.model
     def _values_from_component(self, service, component):
@@ -164,28 +207,32 @@ class WorkOrderProduct(models.Model):
         self.ensure_one()
         if not self.product_id:
             return 0
-        if self.film_width_in <= 0 or self.roll_length_m <= 0:
-            raise ValidationError(_("Define film width and the roll length represented by one stock unit on the raw material."))
+        if self.film_width_in <= 0:
+            raise ValidationError(_("Define the roll width on the raw material."))
         if self.product_id.uom_id.rounding >= 1:
-            raise ValidationError(_("Film stock needs a unit that permits fractions of a roll (rounding below 1)."))
+            raise ValidationError(_("Film stock needs a length unit that permits fractional quantities (rounding below 1)."))
         if self.product_id.uom_id.rounding > .0001:
             raise ValidationError(_("Film stock needs four-decimal unit precision. Set the stock unit rounding to 0.0001 or smaller."))
-        # Both cut dimensions contribute to area. Convert inÂ² to mÂ², then to
-        # fractions of the selected stock unit; Odoo handles compatible UoMs.
-        base_qty = length * width * 0.0254 / (self.film_width_in * self.roll_length_m)
+        # Equivalent cut length; unit conversion handles metres and full rolls.
+        length_unit, metres = self._film_length_unit()
+        base_qty = length * width / self.film_width_in * .0254 / metres
         uom = self.used_uom_id or self.product_id.uom_id
-        quantity = self.product_id.uom_id._compute_quantity(base_qty, uom, round=False)
+        quantity = length_unit._compute_quantity(base_qty, uom, round=False)
         precision = 4
         return float_round(quantity, precision_rounding=max(uom.rounding, 10 ** -precision), rounding_method="UP")
 
     def _dimension_values(self):
         self.ensure_one()
-        return {"quantity": self._film_quantity(self.actual_length_in, self.actual_width_in),
-                "suggested_qty": self._film_quantity(self.standard_length_in, self.standard_width_in)}
+        values = {"suggested_qty": self._film_quantity(self.standard_length_in, self.standard_width_in)}
+        if not self.quantity_manual:
+            values["quantity"] = self._film_quantity(self.actual_length_in, self.actual_width_in)
+        return values
 
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
+            if "quantity_manual" in vals:
+                raise UserError(_("Manual usage is recorded automatically when editing Actual Usage."))
             component = self.env["car.bom"].browse(vals.get("source_component_id"))
             if component:
                 defaults = self._values_from_component(component.service_id, component)
@@ -199,6 +246,8 @@ class WorkOrderProduct(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
+        if "quantity_manual" in vals:
+            raise UserError(_("Manual usage is recorded automatically when editing Actual Usage."))
         fields_changed = set(vals)
         if fields_changed & _ACTUAL_FIELDS:
             for order in self.workorder_id.sorted("id"):
@@ -212,8 +261,8 @@ class WorkOrderProduct(models.Model):
                     raise UserError(_("Configured measurements and allowed brands are saved with the order and cannot be changed."))
                 if line.workorder_id.state not in ("new", "confirmed", "progress"):
                     raise UserError(_("Measurements can only be entered on open work orders."))
-            if line.usage_mode == "roll" and fields_changed & {"quantity", "suggested_qty"} and not fields_changed & {"product_id", "actual_length_in", "actual_width_in", "used_uom_id"}:
-                raise UserError(_("Enter actual length and width; film quantity is calculated automatically."))
+            if line.usage_mode == "roll" and "suggested_qty" in fields_changed and not fields_changed & {"product_id", "actual_length_in", "actual_width_in", "used_uom_id"}:
+                raise UserError(_("Suggested usage is calculated from the configured dimensions."))
         result = True
         for line in self:
             values = dict(vals)
@@ -240,9 +289,22 @@ class WorkOrderProduct(models.Model):
                 if "product_id" in values:
                     product = self.env["product.product"].browse(values["product_id"])
                     values.update(film_width_in=product.film_width_in, roll_length_m=product.roll_length_m)
-                    values.setdefault("used_uom_id", product.uom_id.id)
+                    configured = line.used_uom_id or line.source_component_id.product_uom_id
+                    values.setdefault("used_uom_id", (configured if configured.category_id == product.uom_id.category_id else product.uom_id).id)
                 temporary.update(values)
+                temporary.quantity_manual = False
                 values.update(temporary._dimension_values())
+                if "quantity" in vals:
+                    automatic_quantity = values["quantity"]
+                    values["quantity"] = vals["quantity"]
+                    values["quantity_manual"] = float_compare(vals["quantity"], automatic_quantity, precision_digits=4) != 0
+                elif line.quantity_manual and fields_changed <= {"used_uom_id", "quantity"}:
+                    values["quantity"] = line.used_uom_id._compute_quantity(line.quantity, temporary.used_uom_id, round=False)
+                    values["quantity_manual"] = True
+                else:
+                    values["quantity_manual"] = False
+            elif line.usage_mode == "roll" and "quantity" in fields_changed:
+                values["quantity_manual"] = True
             if (line.source_task_id and line.workorder_id.state in ("confirmed", "progress")
                     and fields_changed <= (_ACTUAL_FIELDS | {"product_id", "lot_id", "quantity", "used_uom_id", "tag_id"})
                     and (fields_changed <= _ACTUAL_FIELDS or (line.usage_mode == "roll" and
@@ -284,8 +346,6 @@ class WorkOrderProduct(models.Model):
             if line.product_id:
                 if line.material_brand_id and line.product_id.material_brand_id != line.material_brand_id:
                     raise ValidationError(_("The selected product belongs to another brand."))
-            if line.usage_mode == "roll" and line.product_id and line.actual_width_in > line.film_width_in:
-                raise ValidationError(_("The cut width cannot exceed the selected film width."))
 
     @api.onchange("material_brand_id")
     def _onchange_material_brand(self):
@@ -305,17 +365,19 @@ class WorkOrderProduct(models.Model):
     @api.onchange("actual_length_in", "actual_width_in", "used_uom_id")
     def _onchange_film_dimensions(self):
         if self.usage_mode == "roll":
-            if not self.product_id or (self.film_width_in > 0 and self.roll_length_m > 0):
+            if not self.product_id or self.film_width_in > 0:
                 self.update(self._dimension_values())
         if self.dimension_warning:
             return {"warning": {"title": _("Material Measurement Warning"), "message": self.dimension_warning}}
 
-    @api.depends("actual_length_in", "actual_width_in", "standard_length_in", "standard_width_in", "usage_mode",
+    @api.depends("actual_length_in", "actual_width_in", "standard_length_in", "standard_width_in", "usage_mode", "film_width_in", "product_id",
                  "source_task_id.material_tolerance_in", "source_task_id.material_budget_warning")
     def _compute_dimension_warning(self):
         for line in self:
             messages = []
             if line.usage_mode == "roll":
+                if line.product_id and line.film_width_in and line.actual_width_in > line.film_width_in:
+                    messages.append(_("Cut width %(cut)s in exceeds roll width %(roll)s in; choose a wider roll.", cut=line.actual_width_in, roll=line.film_width_in))
                 tolerance = line.source_task_id.material_tolerance_in if line.source_task_id else 5
                 if line.actual_length_in > line.standard_length_in + tolerance + 1e-6:
                     messages.append(_("Actual length exceeds the standard plus %(tolerance)s inches.", tolerance=tolerance))
@@ -373,13 +435,15 @@ class WorkOrderService(models.Model):
 
     @api.depends("workorder_id.product_ids.actual_length_in", "workorder_id.product_ids.actual_width_in",
                  "workorder_id.product_ids.usage_mode", "workorder_id.product_ids.source_task_id",
+                 "workorder_id.product_ids.quantity", "workorder_id.product_ids.quantity_manual",
+                 "workorder_id.product_ids.used_uom_id", "workorder_id.product_ids.product_id", "workorder_id.product_ids.film_width_in",
                  "material_total_length_in", "material_total_width_in")
     def _compute_material_totals(self):
         for task in self:
             lines = task.workorder_id.product_ids.filtered(lambda row: row.source_task_id == task and row.usage_mode == "roll")
             task.material_used_length_in = sum(lines.mapped("actual_length_in"))
             task.material_used_width_in = sum(lines.mapped("actual_width_in"))
-            task.material_used_area_m2 = sum(row.actual_length_in * row.actual_width_in * 0.0254 ** 2 for row in lines)
+            task.material_used_area_m2 = sum(row._film_used_area_m2() for row in lines)
             over = ((task.material_total_length_in and task.material_used_length_in > task.material_total_length_in + 1e-6)
                     or (task.material_total_width_in and task.material_used_width_in > task.material_total_width_in + 1e-6))
             task.material_budget_warning = _("Total film measurements exceed this service's car budget.") if over else False
@@ -392,11 +456,12 @@ class WorkOrder(models.Model):
     material_used_width_m = fields.Float(digits=(16, 4), string="Total Car Film Width (m)", compute="_compute_car_film_totals")
     material_used_area_m2 = fields.Float(digits=(16, 4), string="Total Car Film Area (mÂ²)", compute="_compute_car_film_totals")
 
-    @api.depends("product_ids.actual_length_in", "product_ids.actual_width_in", "product_ids.usage_mode", "product_ids.source_task_id")
+    @api.depends("product_ids.actual_length_in", "product_ids.actual_width_in", "product_ids.usage_mode", "product_ids.source_task_id",
+                 "product_ids.quantity", "product_ids.used_uom_id", "product_ids.quantity_manual", "product_ids.product_id", "product_ids.film_width_in")
     def _compute_car_film_totals(self):
         for order in self:
             lines = order.product_ids.filtered(lambda row: row.source_task_id and row.usage_mode == "roll")
             # Sum physical cuts before rounding the displayed order totals.
-            order.material_used_length_m = sum(lines.mapped("actual_length_in")) * 0.0254
+            order.material_used_length_m = sum(row._film_used_length_m() for row in lines)
             order.material_used_width_m = sum(lines.mapped("actual_width_in")) * 0.0254
-            order.material_used_area_m2 = sum(row.actual_length_in * row.actual_width_in * 0.0254 ** 2 for row in lines)
+            order.material_used_area_m2 = sum(row._film_used_area_m2() for row in lines)

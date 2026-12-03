@@ -97,3 +97,22 @@ An approved discount above the salesperson's permitted limit adds a monetary amo
 The salesperson's permitted percentage is saved when the discount is approved. New approved, confirmed orders contribute once to the period containing their confirmation date. Multiple orders add their monetary increases together. Cancellation removes the contribution and reconfirmation restores it without duplication. Amounts use company currency at the order date. Existing approvals without a saved permitted percentage contribute zero because their historical allowance cannot be inferred safely.
 
 The dashboard shows the base target, the extra amount, the adjusted target and the contributing orders. Individual target shares and achievement tiers use the adjusted target. Original target allocations and posted commission snapshots retain their saved values. With Customer Discount Adjustment enabled, a zero discount increases the commission by 20%, discounts above zero through 20% retain the full rate, and discounts above 20% pay 75% of the rate.
+
+## Automatic over-target bonus (17.0.6.5.0)
+
+New tiered rules default to Automatic Over-target Bonus. Enter base commission
+rates and keep the base tier applicable above target (To = 0 means unlimited).
+The invoice salesperson's achievement, using their adjusted individual target,
+adds 25% to commission at 135% through 150% inclusive and 50% above 150%.
+For example, a 4% base becomes 5% or 6%. Customer-discount adjustments, when
+enabled, combine multiplicatively with this bonus. Sales remain net of discounts
+and excluding tax; refunds reduce achievement. Existing eligibility tiers remain
+in force: a missing matching tier still earns zero.
+
+Upgrade preserves existing rules with automatic bonus disabled, including the
+Production rules whose tier percentages already include the bonus. Enabling
+automatic bonus requires base-rate tiers; explicit tiers starting at 135% or
+above are rejected to prevent adding a second bonus. Existing posted commission
+snapshots are never recalculated by this setting or the upgrade. This continues
+the invoice-time snapshot policy, rather than retrospectively repricing all
+commissions when final period achievement changes.

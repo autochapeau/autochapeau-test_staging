@@ -1,4 +1,4 @@
-name: Deploy daily commission and operational changes to TEST
+name: Deploy film consumption, category brands and commission bonus to TEST
 on:
   push:
     branches: [codex/requested-settings-test]
@@ -41,13 +41,13 @@ jobs:
               result = original(*args, **kwargs)
               container = result["TaskTemplate"]["ContainerSpec"]
               upgrade = shlex.join(container["Command"] + container["Args"])
-              checks = "DAILY_RELEASE_DB=autochapeau_prod_test odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/daily_release_checks.py"
+              checks = "DAILY_RELEASE_DB=autochapeau_prod_test odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/daily_release_checks.py && odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 < /mnt/extra-addons/.github/verification/tinting_release_checks.py"
               container.update(Command=["sh"], Args=["-c", upgrade + " && " + checks])
               return result
           maintenance.migration_spec = migration_spec
           maintenance.deploy(
               maintenance.Docker(), "autochapeau_staging_odoo_odoo", "autochapeau_prod_test",
-              "sale_split_payment,user_branch_operations,sales_region_commission",
+              "sale_split_payment,user_branch_operations,sales_region_commission,workorder_service_components",
               Path(".git/requested-settings-maintenance.json"),
           )
           PY

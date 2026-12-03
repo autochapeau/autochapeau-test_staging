@@ -34,12 +34,13 @@
                                options="{'no_create': True, 'no_open': True}"/>
                     </group>
                     <field name="line_ids" readonly="state != 'pending' or workorder_state != 'confirmed'">
-                        <tree editable="bottom" create="0" delete="0" decoration-warning="material_stock_warning">
+                        <tree editable="bottom" create="0" delete="0" decoration-warning="material_stock_warning or dimension_warning">
                             <field name="part_id" options="{'no_open': True}"/>
                             <field name="material_category_id" options="{'no_open': True}"/>
+                            <field name="available_brand_ids" column_invisible="1"/>
                             <field name="allowed_brand_ids" column_invisible="1"/>
                             <field name="usage_mode" column_invisible="1"/>
-                            <field name="material_brand_id" domain="[('id', 'in', allowed_brand_ids)] if allowed_brand_ids else []"
+                            <field name="material_brand_id" domain="[('id', 'in', available_brand_ids)] + ([('id', 'in', allowed_brand_ids)] if allowed_brand_ids else [])"
                                    options="{'no_create': True, 'no_open': True}"/>
                             <field name="product_id" string="Material"
                                    domain="[('detailed_type', '=', 'product'), ('categ_id', 'child_of', material_category_id), ('material_brand_id', '=', material_brand_id)]"
@@ -49,7 +50,7 @@
                             <field name="actual_length_in" invisible="not product_id or usage_mode != 'roll'"/>
                             <field name="actual_width_in" invisible="not product_id or usage_mode != 'roll'"/>
                             <field name="suggested_qty" invisible="not product_id or usage_mode != 'quantity'"/>
-                            <field name="quantity" string="Actual Usage" invisible="not product_id" readonly="usage_mode == 'roll'"/>
+                            <field name="quantity" string="Actual Usage" invisible="not product_id"/>
                             <field name="product_uom_category_id" column_invisible="1"/>
                             <field name="preview_uom_id" column_invisible="1"/>
                             <field name="used_uom_id" invisible="not product_id" required="product_id"
@@ -59,7 +60,7 @@
                                    options="{'no_create': True, 'no_open': True}" optional="show"/>
                             <field name="branch_available_qty" string="Available in Branch" invisible="not product_id"/>
                             <field name="material_stock_warning" invisible="not product_id"/>
-                            <field name="dimension_warning" invisible="not product_id" optional="hide"/>
+                            <field name="dimension_warning" invisible="not product_id" optional="show"/>
                         </tree>
                     </field>
                 </sheet>

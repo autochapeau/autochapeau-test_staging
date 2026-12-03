@@ -12,7 +12,7 @@ class TestTargetTiers(TestCommissionStudio):
         self.env['sales.commission.rule'].search([]).active = False
 
     def _shared_rule(self, **values):
-        vals = {'name': 'Shared category tiers', 'user_ids': [Command.set((self.alice | self.bob).ids)],
+        vals = {'name': 'Shared category tiers', 'apply_target_bonus': False, 'user_ids': [Command.set((self.alice | self.bob).ids)],
                 'date_from': '2026-11-01', 'tier_ids': [Command.create({
                     'kind': 'product', 'category_id': self.category.id,
                     'achievement_from': 0, 'rate': 4})]}

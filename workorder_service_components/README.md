@@ -87,3 +87,28 @@ python odoo-bin -c /path/to/test.conf -d TEST_DATABASE -u workorder_service_comp
 ```
 
 The transaction tests exercise configuration forms, combined inherited views, actual work-order confirmation, snapshots, legacy adoption, repeated services, actual usage, UoM conversion, shortages and rollback, zero usage, lot/serial tracking, QA rework, permissions and issued-material locks.
+
+## Linear film consumption (17.0.5.1.0)
+
+Film Dimensions computes equivalent cut length as actual length times actual
+width divided by the selected roll width, all in inches. It converts this
+length through an Inch (In) or Metre (M) unit in the product's own unit category,
+so custom Film Length categories and standard length units are supported. Full
+roll length is descriptive metadata and does not divide consumption. Configure
+the category conversion ratios correctly; stock-unit precision remains 0.0001.
+
+Compatible recipe/preparation units are retained when selecting or replacing
+material. Stock moves use that unit and Odoo converts the issue to the stock
+unit. Actual Usage is editable, including zero; its manual override survives
+finish and unit conversion. Editing cut dimensions or selecting a new material
+returns to automatic calculation. Issued lines remain immutable. Roll-width
+excess is a visible warning; existing standard-size tolerance checks still apply.
+Order used length totals sum issued/planned usage converted to metres. Manual
+usage area uses equivalent length times the selected roll width.
+
+Brand choices in preparation and work-order materials come from active storable
+products in the configured category and descendants, within the order company.
+Existing recipe brand restrictions further narrow the dropdown. Server-side
+validation rejects brands without eligible category products. Posted stock moves
+and existing stored usage are not rewritten during upgrade. Unissued automatic
+usage is refreshed when editing dimensions or finishing; manual overrides remain.

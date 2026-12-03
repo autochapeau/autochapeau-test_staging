@@ -71,7 +71,7 @@ class WorkOrderProduct(models.Model):
             for order in self.workorder_id.sorted("id"):
                 self.env.cr.execute("SELECT id FROM car_work_order WHERE id = %s FOR UPDATE", (order.id,))
             self.source_task_id.invalidate_recordset(["materials_issued"])
-        protected = {"quantity", "product_id", "service_id", "part_id", "used_uom_id",
+        protected = {"quantity", "quantity_manual", "product_id", "service_id", "part_id", "used_uom_id",
                      "suggested_qty", "source_task_id", "source_component_id", "workorder_id", "lot_id", "material_category_id"}
         if protected & vals.keys() and self.filtered(lambda line: line.materials_issued or line.material_move_id.state == "done"):
             raise UserError(_("Issued materials cannot be changed. Use a stock return or a separate replacement delivery."))
@@ -81,7 +81,7 @@ class WorkOrderProduct(models.Model):
         ):
             raise UserError(_("The configured material category cannot be changed on this work order."))
         if "product_id" in vals and self and all(line.material_category_id for line in self):
-            allowed = {"product_id", "quantity", "lot_id", "used_uom_id", "tag_id"}
+            allowed = {"product_id", "quantity", "quantity_manual", "lot_id", "used_uom_id", "tag_id"}
             if set(vals) <= allowed and all(line.workorder_id.state in ("new", "confirmed", "progress") for line in self):
                 product = self.env["product.product"].browse(vals["product_id"])
                 if not product or product.detailed_type != "product":
@@ -97,7 +97,7 @@ class WorkOrderProduct(models.Model):
                 return True
         # The existing work-order lock keeps structural fields frozen. Actual usage
         # remains editable by workshop managers until the service is finished.
-        if set(vals) <= {"quantity", "lot_id"} and self and all(
+        if set(vals) <= {"quantity", "quantity_manual", "lot_id"} and self and all(
             line.source_task_id and line.workorder_id.state in ("confirmed", "progress")
             and line.source_task_id.state not in ("quality", "done", "cancel") for line in self
         ):
@@ -355,7 +355,7 @@ class WorkOrderService(models.Model):
         task_lines._check_actual_dimensions()
         # Refresh derived quantities on legacy open orders with two-decimal
         # snapshots, using their saved actual cuts and film metadata.
-        for line in task_lines.filtered(lambda row: row.usage_mode == "roll" and row.product_id):
+        for line in task_lines.filtered(lambda row: row.usage_mode == "roll" and row.product_id and not row.quantity_manual):
             line.with_context(material_issue_token=_ISSUE_TOKEN).write({
                 "actual_length_in": line.actual_length_in, "actual_width_in": line.actual_width_in,
             })

@@ -404,6 +404,7 @@ class WorkshopPreparationLine(models.Model):
     part_id = fields.Many2one(related="material_line_id.part_id")
     material_category_id = fields.Many2one(related="material_line_id.material_category_id")
     allowed_brand_ids = fields.Many2many(related="material_line_id.allowed_brand_ids")
+    available_brand_ids = fields.Many2many(related="material_line_id.available_brand_ids")
     material_brand_id = fields.Many2one(related="material_line_id.material_brand_id", readonly=False)
     product_id = fields.Many2one(related="material_line_id.product_id", readonly=False)
     usage_mode = fields.Selection(related="material_line_id.usage_mode")
@@ -444,8 +445,15 @@ class WorkshopPreparationLine(models.Model):
                     line.suggested_qty, self.preview_uom_id, round=False, raise_if_failure=False,
                 )
 
-    @api.onchange("product_id", "actual_length_in", "actual_width_in", "quantity", "used_uom_id", "lot_id")
+    @api.onchange("product_id", "actual_length_in", "actual_width_in", "used_uom_id", "lot_id")
     def _onchange_preparation_material(self):
+        return self._preview_preparation_material(recalculate_film=True)
+
+    @api.onchange("quantity")
+    def _onchange_preparation_usage(self):
+        return self._preview_preparation_material(recalculate_film=False)
+
+    def _preview_preparation_material(self, recalculate_film):
         self._check_preparation_read_access()
         line = self._origin.sudo().material_line_id
         if not (line and self.product_id):
@@ -467,14 +475,22 @@ class WorkshopPreparationLine(models.Model):
                 self.quantity = self.preview_uom_id._compute_quantity(
                     self.quantity, uom, round=False, raise_if_failure=False,
                 )
+        if (self.usage_mode == "roll" and line.quantity_manual and product == line.product_id
+                and self.actual_length_in == line.actual_length_in and self.actual_width_in == line.actual_width_in):
+            if self.preview_uom_id and self.preview_uom_id != uom:
+                self.quantity = self.preview_uom_id._compute_quantity(self.quantity, uom, round=False)
+            recalculate_film = False
         self.preview_uom_id = uom
         preview_values = {"workorder_id": line.workorder_id.id, "product_id": product.id,
-                          "used_uom_id": uom.id, "quantity": self.quantity, "lot_id": self.lot_id.id}
+                          "used_uom_id": uom.id, "quantity": self.quantity, "lot_id": self.lot_id.id,
+                          "actual_length_in": self.actual_length_in, "actual_width_in": self.actual_width_in,
+                          "usage_mode": self.usage_mode, "film_width_in": product.film_width_in}
         preview = line.new(preview_values, origin=line)
-        if self.usage_mode == "roll" and product.film_width_in and product.roll_length_m and product.uom_id.rounding <= 0.0001:
+        if recalculate_film and self.usage_mode == "roll" and product.film_width_in and product.uom_id.rounding <= 0.0001:
             preview.update({"film_width_in": product.film_width_in, "roll_length_m": product.roll_length_m})
             preview.quantity = preview._film_quantity(self.actual_length_in, self.actual_width_in)
             self.quantity = preview.quantity
+        self.dimension_warning = preview.dimension_warning
         self.branch_available_qty = preview.branch_available_qty
         self.material_stock_warning = preview.material_stock_warning
         if preview.material_stock_warning and not preview.availability_warehouse_id.workshop_stock_warning_only:
@@ -508,7 +524,7 @@ class WorkshopPreparationLine(models.Model):
                 previous_uom = line.used_uom_id or line.product_id.uom_id
                 if line.usage_mode == "quantity" and previous_uom and previous_uom.category_id != product.uom_id.category_id:
                     raise UserError(_("Choose a material compatible with the configured quantity unit."))
-                default_uom = previous_uom if line.usage_mode == "quantity" or product == line.product_id else product.uom_id
+                default_uom = previous_uom if previous_uom and previous_uom.category_id == product.uom_id.category_id else product.uom_id
                 uom = self.env["uom.uom"].browse(changes.get("used_uom_id", default_uom.id)) or product.uom_id
                 if uom.category_id != product.uom_id.category_id:
                     raise ValidationError(_("The material unit must match the product's unit category."))

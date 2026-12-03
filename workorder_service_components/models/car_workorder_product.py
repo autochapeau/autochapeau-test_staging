@@ -83,7 +83,9 @@ class CarWorkOrderProduct(models.Model):
     def _onchange_product_id_component_qty(self):
         if self.material_category_id:
             # A substitute retains the configured suggested and actual quantity.
-            self.used_uom_id = self.product_id.uom_id
+            configured = self.used_uom_id or self.source_component_id.product_uom_id
+            if self.usage_mode != "roll" or (self.product_id and configured.category_id != self.product_id.uom_id.category_id):
+                self.used_uom_id = self.product_id.uom_id
             self.lot_id = False
             return
         if not self.product_id:

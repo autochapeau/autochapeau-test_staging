@@ -62,6 +62,130 @@ class TestServiceMaterials(TransactionCase):
     def _available(self, product):
         return self.env["stock.quant"]._get_available_quantity(product, self.warehouse.lot_stock_id)
 
+    def _linear_film_recipe(self, category_only=False):
+        category = self._categorized_materials()
+        self.service.service_part_ids.component_ids.unlink()
+        category_uom = self.env['uom.category'].create({'name': 'QA Film Length'})
+        metre = self.env['uom.uom'].create({'name': 'M', 'category_id': category_uom.id,
+            'uom_type': 'reference', 'rounding': .0001})
+        inch = self.env['uom.uom'].create({'name': 'In', 'category_id': category_uom.id,
+            'uom_type': 'smaller', 'factor': 1 / .0254, 'rounding': .0001})
+        self.film.write({'uom_id': metre.id, 'uom_po_id': metre.id, 'film_width_in': 60, 'roll_length_m': 30})
+        recipe = self.env['car.bom'].create({'service_part_id': self.right_config.id,
+            'material_category_id': category.id, 'product_id': False if category_only else self.film.id,
+            'product_uom_id': inch.id, 'usage_mode': 'roll', 'standard_length_in': 65,
+            'standard_width_in': 36, 'quantity': 1})
+        return recipe, metre, inch
+
+    def test_tinting_pdf_equivalent_length_examples_and_roll_metadata(self):
+        _, metre, inch = self._linear_film_recipe()
+        line = self._order().product_ids
+        self.assertEqual(line.used_uom_id, inch)
+        for length, width, expected in [(65, 36, 39), (42, 22, 15.4), (50, 30, 25), (45, 60, 45)]:
+            self.assertAlmostEqual(line._film_quantity(length, width), expected, places=4)
+        self.assertAlmostEqual(line._film_quantity(40, 20), 13.3334, places=4)
+        self.assertAlmostEqual(line._film_used_length_m(), .9906, places=6)
+        self.film.roll_length_m = 15
+        line.product_id = self.film
+        self.assertEqual(line.quantity, 39)
+        self.assertEqual(line.used_uom_id, inch)
+
+    def test_tinting_stock_issue_converts_inches_to_metres_once(self):
+        _, metre, inch = self._linear_film_recipe()
+        order = self._order()
+        self._start(order)
+        before = self._available(self.film)
+        order.action_finish_materials()
+        line = order.product_ids
+        self.assertEqual(line.material_move_id.product_uom, inch)
+        self.assertAlmostEqual(before - self._available(self.film), .9906, places=4)
+        self.assertAlmostEqual(order.material_used_length_m, .9906, places=6)
+        order.service_ids.action_finish()
+        self.assertAlmostEqual(before - self._available(self.film), .9906, places=4)
+
+    def test_tinting_manual_zero_survives_finish_and_updates_totals(self):
+        self._linear_film_recipe()
+        order = self._order()
+        self._start(order)
+        line = order.product_ids
+        line.quantity = 0
+        self.assertTrue(line.quantity_manual)
+        self.assertEqual(order.material_used_length_m, 0)
+        self.assertEqual(order.material_used_area_m2, 0)
+        before = self._available(self.film)
+        order.action_finish_materials()
+        self.assertEqual(self._available(self.film), before)
+        self.assertFalse(line.material_move_id)
+
+    def test_tinting_manual_usage_converts_units_and_dimensions_reset_override(self):
+        _, metre, inch = self._linear_film_recipe()
+        line = self._order().product_ids
+        line.quantity = 10
+        self.assertTrue(line.quantity_manual)
+        line.used_uom_id = metre
+        self.assertAlmostEqual(line.quantity, .254)
+        self.assertTrue(line.quantity_manual)
+        line.actual_length_in = 60
+        self.assertFalse(line.quantity_manual)
+        self.assertAlmostEqual(line.quantity, .9144)
+
+    def test_tinting_width_excess_is_visible_nonblocking_warning(self):
+        recipe, _, _ = self._linear_film_recipe()
+        recipe.standard_width_in = 65
+        line = self._order().product_ids
+        line.actual_width_in = 65
+        self.assertIn('roll width', line.dimension_warning)
+        self.assertGreater(line.quantity, 0)
+
+    def test_tinting_category_brand_choices_and_rpc_validation(self):
+        recipe, _, _ = self._linear_film_recipe(category_only=True)
+        unrelated = self.env['car.material.brand'].create({'name': 'Unrelated category brand'})
+        other_cat = self.env['product.category'].create({'name': 'Other materials'})
+        self.env['product.product'].create({'name': 'Other category stock', 'detailed_type': 'product',
+            'categ_id': other_cat.id, 'material_brand_id': unrelated.id})
+        line = self._order().product_ids
+        self.assertIn(self.material_brand, line.available_brand_ids)
+        self.assertNotIn(unrelated, line.available_brand_ids)
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            line.material_brand_id = unrelated
+
+    def test_tinting_category_selection_form_preserves_inches(self):
+        _, metre, inch = self._linear_film_recipe(category_only=True)
+        order = self._order()
+        self._start(order)
+        with Form(order, view='work_orders.car_work_order_view_form') as form:
+            with form.product_ids.edit(0) as row:
+                row.material_brand_id = self.material_brand
+                row.product_id = self.film
+        self.assertEqual(order.product_ids.used_uom_id, inch)
+        self.assertEqual(order.product_ids.quantity, 39)
+
+    def test_tinting_preparer_form_preserves_unit_and_manual_zero(self):
+        _, metre, inch = self._linear_film_recipe(category_only=True)
+        order = self._order()
+        order.write({'material_preparation_enabled': True, 'state': 'confirmed'})
+        line = order.product_ids
+        preparer = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
+            login='tinting_material_preparer', groups='workorder_service_components.group_workshop_material_preparer')
+        request = self.env['car.workshop.preparation'].create({
+            'workorder_id': order.id, 'task_id': line.source_task_id.id, 'service_id': line.service_id.id,
+            'company_id': order.company_id.id, 'user_ids': [Command.link(preparer.id)],
+            'line_ids': [Command.create({'material_line_id': line.id})],
+        }).with_user(preparer)
+        self.assertIn(self.material_brand, request.line_ids.available_brand_ids)
+        with Form(request, view='workorder_service_components.workshop_material_preparation_form') as form:
+            with form.line_ids.edit(0) as row:
+                row.material_brand_id = self.material_brand
+                row.product_id = self.film
+                self.assertEqual(row.used_uom_id, inch)
+                self.assertEqual(row.quantity, 39)
+        self.assertFalse(line.quantity_manual)
+        with Form(request, view='workorder_service_components.workshop_material_preparation_form') as form:
+            with form.line_ids.edit(0) as row:
+                row.quantity = 0
+        self.assertEqual(line.quantity, 0)
+        self.assertTrue(line.quantity_manual)
+
     def test_part_snapshots_and_actual_usage_consumed_once(self):
         order = self._order()
         self.assertEqual(len(order.product_ids), 3)
@@ -896,6 +1020,7 @@ class TestServiceMaterials(TransactionCase):
         precise = self.env["uom.uom"].create({"name": "Precise film stock unit", "category_id": self.unit.category_id.id,
             "uom_type": "smaller", "factor": 1, "rounding": 0.000001})
         self.film.write({"uom_id": precise.id, "uom_po_id": precise.id, "film_width_in": 60, "roll_length_m": 15})
+        self.env["uom.uom"].create({"name": "M", "category_id": precise.category_id.id, "uom_type": "smaller", "factor": 15, "rounding": .0001})
         self.right_config.component_ids.unlink()
         self.left_config.component_ids.unlink()
         recipe = self.env["car.bom"].create({"service_part_id": self.right_config.id,
@@ -954,7 +1079,7 @@ class TestServiceMaterials(TransactionCase):
         self.assertIn("car budget", line.dimension_warning)
         with self.assertRaises(ValidationError), self.env.cr.savepoint():
             line.actual_length_in = 20.0001
-        self.assertAlmostEqual(order.material_used_length_m, 20 * .0254)
+        self.assertAlmostEqual(order.material_used_length_m, line.quantity * 15)
         self.assertAlmostEqual(order.material_used_area_m2, 20 * 20 * .0254 ** 2, places=4)
         self.service.material_total_length_in = 100
         self.assertEqual(order.service_ids.material_total_length_in, 19)
@@ -988,7 +1113,7 @@ class TestServiceMaterials(TransactionCase):
         line.product_id = replacement
         self.assertEqual(line.film_width_in, 70)
         self.assertEqual(line.roll_length_m, 30)
-        self.assertAlmostEqual(line.quantity, .0037)
+        self.assertAlmostEqual(line.quantity, .0073)
 
     def test_video_rejects_invalid_dimensions_and_coarse_roll_unit(self):
         self._film_recipe()
@@ -996,8 +1121,8 @@ class TestServiceMaterials(TransactionCase):
         for values in ({"actual_length_in": -1}, {"actual_width_in": 61}):
             with self.assertRaises(ValidationError), self.env.cr.savepoint():
                 line.write(values)
-        with self.assertRaises(UserError), self.env.cr.savepoint():
-            line.write({"quantity": 10})
+        line.write({"quantity": 10})
+        self.assertTrue(line.quantity_manual)
         coarse = self.env["uom.uom"].create({"name": "Whole rolls only", "category_id": self.unit.category_id.id,
             "uom_type": "smaller", "factor": 1, "rounding": 1})
         bad = self.env["product.product"].create({"name": "Coarse unit film", "detailed_type": "product", "categ_id": self.film.categ_id.id,
@@ -1421,7 +1546,7 @@ class TestServiceMaterials(TransactionCase):
         self.service.write({'material_total_length_in': 30, 'material_total_width_in': 40})
         order = self._order()
         order.product_ids.filtered(lambda r: r.part_id == self.right).actual_length_in = 18
-        self.assertAlmostEqual(order.material_used_length_m, 33 * .0254)
+        self.assertAlmostEqual(order.material_used_length_m, sum(order.product_ids.mapped("quantity")) * 15)
         self.assertAlmostEqual(order.material_used_width_m, 40 * .0254)
         self.assertAlmostEqual(order.material_used_area_m2, (18*20 + 15*20) * .0254**2, places=4)
         self.assertNotAlmostEqual(order.material_used_area_m2, order.material_used_length_m * order.material_used_width_m)
@@ -1490,5 +1615,5 @@ class TestServiceMaterials(TransactionCase):
         order = self._order(services=[self.service, self.service])
         self.assertEqual(len(order.product_ids), 2)
         self.assertEqual(order.material_used_area_m2, .3871)
-        self.assertEqual(order.material_used_length_m, .7620)
+        self.assertAlmostEqual(order.material_used_length_m, sum(order.product_ids.mapped("quantity")) * 15)
         self.assertEqual(order.material_used_width_m, 1.0160)

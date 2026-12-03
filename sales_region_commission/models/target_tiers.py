@@ -174,12 +174,19 @@ class Tier(models.Model):
                    and tier.achievement_from <= (other.achievement_to or float("inf")) and other.achievement_from <= upper for other in others):
                 raise ValidationError(_("Achievement tiers for the same category must not overlap."))
         self.rule_id._check_rule()
+        self.rule_id._check_target_bonus_tiers()
 
 
 class Rule(models.Model):
     _inherit = "sales.commission.rule"
 
     tier_ids = fields.One2many("sales.commission.tier", "rule_id", copy=True)
+    apply_target_bonus = fields.Boolean(
+        string="Automatic Over-target Bonus", default=True,
+        help="Use base commission rates with tiers covering the bonus range (To = 0 is unlimited): "
+             "add 25% at 135%–150% achievement, and 50% above 150%. "
+             "Leave disabled when the tier rates already include this bonus. Existing rules retain their configured rates.",
+    )
     calculation_method = fields.Selection([('tiers', 'Target achievement tiers'),
         ('fixed', 'Fixed percentage')], string='Calculation method', required=True, default='tiers',
         help='Choose explicitly between target achievement tiers and one fixed category/rate.')
@@ -213,6 +220,26 @@ class Rule(models.Model):
     personal_target = fields.Monetary(string="Selected Period Target Total", compute="_compute_personal_target", currency_field="currency_id",
         help="Full individual target shares overlapping Date From / Date To, without proration. If Date To is empty, show targets covering Date From. Each invoice still uses its own target period.")
     currency_id = fields.Many2one(related="company_id.currency_id")
+
+    @api.constrains("apply_target_bonus", "calculation_method", "tier_ids")
+    def _check_target_bonus_tiers(self):
+        for rule in self:
+            if rule.apply_target_bonus and rule.calculation_method == 'tiers' and any(
+                    tier.achievement_from >= 135 for tier in rule.tier_ids):
+                raise ValidationError(_(
+                    "Automatic over-target bonus requires base-rate tiers. Remove the explicit "
+                    "135% and above bonus tiers, or disable Automatic Over-target Bonus to keep their final rates."
+                ))
+
+    def _target_bonus_multiplier(self, achievement):
+        self.ensure_one()
+        if not self.apply_target_bonus or self.calculation_method != 'tiers':
+            return 1.0
+        if achievement > 150:
+            return 1.5
+        if achievement >= 135:
+            return 1.25
+        return 1.0
 
     @api.depends("user_id", "user_ids", "scope", "team_id", "company_id", "date_from", "date_to")
     @api.depends_context('uid')
@@ -264,7 +291,7 @@ class Rule(models.Model):
             tiers = self.tier_ids.filtered(lambda tier: tier._category_key() == (kind, category.id)
                 and tier.achievement_from <= achievement
                 and (not tier.achievement_to or achievement <= tier.achievement_to))
-            rate = tiers.rate if len(tiers) == 1 else 0
+            rate = (tiers.rate if len(tiers) == 1 else 0) * self._target_bonus_multiplier(achievement)
         if self.apply_discount_adjustment:
             discount = float_round(line.discount, precision_digits=2)
             if discount == 0:
