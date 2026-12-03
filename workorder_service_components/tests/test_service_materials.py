@@ -614,6 +614,10 @@ class TestServiceMaterials(TransactionCase):
         empty_service = self.env["product.product"].create({
             "name": "Empty initial service", "detailed_type": "service",
         })
+        agency = self.env["res.partner"].create({"name": "Material test agency", "is_company": True})
+        agency_salesperson = self.env["res.partner"].create({
+            "name": "Material test agency salesperson", "parent_id": agency.id,
+        })
         for kind, method in methods:
             if not method:
                 continue
@@ -621,6 +625,7 @@ class TestServiceMaterials(TransactionCase):
                 self.customer.partner_type = "contract"
                 parent = SaleOrder.create({
                     "partner_id": self.customer.id, "order_type": kind, "vehicle_id": self.vehicle.id,
+                    "agency_id": agency.id, "agency_salesperson_id": agency_salesperson.id,
                 })
                 order = self._order(services=empty_service)
                 order.sale_order_id = parent
