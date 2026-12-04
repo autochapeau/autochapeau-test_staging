@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="commission_handbook_action" model="ir.actions.act_url">
+        <field name="name">دليل العمولات والفيديو</field>
+        <field name="url">/commission/static/handbook/index.html</field>
+        <field name="target">new</field>
+    </record>
+    <menuitem id="commission_handbook_menu" name="دليل العمولات والفيديو"
+              parent="commission.menu_commission" action="commission_handbook_action"
+              sequence="90" groups="commission.group_commission_user"/>
+</odoo>

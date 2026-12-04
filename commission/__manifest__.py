@@ -1,6 +1,6 @@
 {
     "name": "Commissions",
-    "version": "17.0.1.3.0",
+    "version": "17.0.1.4.0",
     "author": "Wellknot",
     "category": "Invoicing",
     "license": "AGPL-3",
@@ -15,6 +15,7 @@
         "views/commission_settlement_views.xml",
         "views/product_product_views.xml",
         "views/technicians_commission_settlement_views.xml",
+        "views/guide_views.xml",
     ],
     "installable": True,
 }
