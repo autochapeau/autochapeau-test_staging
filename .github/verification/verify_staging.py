@@ -12,7 +12,7 @@ expected = {
     "partner_management": get_manifest("partner_management")["version"],
     "sale_split_payment": "17.0.1.4.0",
     "account_deferred_revenue": get_manifest("account_deferred_revenue")["version"],
-    "sales_region_commission": "17.0.6.5.0",
+    "sales_region_commission": "17.0.7.0.0",
     "account_move_print": "17.0.1.2.2",
     "commission": "17.0.1.3.0",
     "work_orders": get_manifest("work_orders")["version"],

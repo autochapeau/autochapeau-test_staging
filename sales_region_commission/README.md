@@ -116,3 +116,34 @@ above are rejected to prevent adding a second bonus. Existing posted commission
 snapshots are never recalculated by this setting or the upgrade. This continues
 the invoice-time snapshot policy, rather than retrospectively repricing all
 commissions when final period achievement changes.
+# Ledger review and monthly management (17.0.7.0.0)
+
+The ledger includes linked sales orders, team leader grouping, invoice-line discount,
+agency deduction and the personal-sales eligibility snapshot. The administrator's
+user checkbox excludes only that person's own invoice commissions; rows remain
+visible with zero commission and an explanatory note. Existing posted snapshots
+retain their amounts. Bulk booking uses the same Finance + Commission Administrator
+permissions, company/scope checks and invoice locks as individual booking.
+
+Extern orders allocate their fixed agency commission proportionally over invoiced
+untaxed lines (including partial invoices), deducting it from the salesperson's
+commission base. A separate agency ledger liability appears only after invoice
+posting. It uses the same configured expense/payable journal and the agency
+salesperson as partner. Credit notes retain the original deduction and liability;
+resetting an invoice reverses its generated journal entries.
+
+Rules default to the existing individual-invoice method. The optional Monthly
+management basis uses Team Leader / Commission Manager roots and descendants.
+After month end, one row per manager/company/month records the team's target,
+posted net sales and achievement. Parent targets are counted once, custom and
+longer targets are apportioned by covered days, and approved excess discounts
+increase the target. Commission = target value × the configured management tier
+rate; it is not calculated on invoice amounts. Management uses its own achievement
+tiers without product categories. Existing rules are never converted automatically.
+The close-month cron and historical calculation wizard are idempotent; earned
+monthly snapshots are retained, while unbooked review rows can be retried.
+
+The dashboard shows assigned rules/tiers and the period target, with a red notice
+that commission is estimated pending Finance review and approval.
+
+Finance can explicitly recalculate selected unbooked invoice commissions after rule or eligibility changes. The action rejects booked liabilities and invoices with calculated credit-note dependencies; it never posts a journal itself. Historical agency entries needing a changed personal base are held for review.

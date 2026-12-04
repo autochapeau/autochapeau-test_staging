@@ -224,7 +224,7 @@ class Rule(models.Model):
     @api.constrains("apply_target_bonus", "calculation_method", "tier_ids")
     def _check_target_bonus_tiers(self):
         for rule in self:
-            if rule.apply_target_bonus and rule.calculation_method == 'tiers' and any(
+            if rule.commission_basis == 'invoice' and rule.apply_target_bonus and rule.calculation_method == 'tiers' and any(
                     tier.achievement_from >= 135 for tier in rule.tier_ids):
                 raise ValidationError(_(
                     "Automatic over-target bonus requires base-rate tiers. Remove the explicit "
@@ -284,7 +284,7 @@ class Rule(models.Model):
             lines = lines.filtered(lambda item: not getattr(item, "is_service_advance", False)
                 and item.sale_line_ids.order_id.user_id == user and item.sale_line_ids.order_id.team_id == team)
             personal_target = shares.effective_amount
-            achievement = float_round(-sum(lines.mapped("balance")) / personal_target * 100, precision_digits=2)
+            achievement = float_round(sum(item._commission_net_base() for item in lines) / personal_target * 100, precision_digits=2)
             product = line.product_id
             kind = 'service' if product.detailed_type == 'service' else 'product'
             category = product.commission_category_id if kind == 'service' else product.categ_id

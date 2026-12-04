@@ -11,3 +11,5 @@ access_member_target_user,View individual targets,model_sales_commission_target_
 access_member_target_admin,Manage individual targets,model_sales_commission_target_member,group_admin,1,1,1,1
 access_tier_user,View own achievement tiers,model_sales_commission_tier,group_user,1,0,0,0
 access_tier_admin,Manage achievement tiers,model_sales_commission_tier,group_admin,1,1,1,1
+access_management_tier_user,Own management tiers,model_sales_commission_management_tier,group_user,1,0,0,0
+access_management_tier_admin,Manage management tiers,model_sales_commission_management_tier,group_admin,1,1,1,1

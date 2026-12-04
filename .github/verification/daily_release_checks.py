@@ -28,7 +28,7 @@ try:
     package.__path__ = [str(root / "addon_tests/sales_region_commission")]
     sys.modules[package_name] = package
     modules = {}
-    for leaf in ("test_commission", "test_target_tiers", "test_discount_target", "test_target_bonus"):
+    for leaf in ("test_commission", "test_target_tiers", "test_discount_target", "test_target_bonus", "test_accounting", "test_ledger_review"):
         name = package_name + "." + leaf
         source = root / "addon_tests/sales_region_commission" / (leaf + ".py")
         spec = importlib.util.spec_from_file_location(name, source)
@@ -45,10 +45,13 @@ try:
     bonus_cls = modules["test_target_bonus"].TestTargetBonus
     cases.extend(bonus_cls(name) for name in bonus_cls.__dict__
                  if name.startswith("test_") and callable(getattr(bonus_cls, name)))
+    for leaf, class_name in [('test_commission', 'TestCommissionStudio'), ('test_accounting', 'TestCommissionAccrual'), ('test_ledger_review', 'TestLedgerReview')]:
+        cls = getattr(modules[leaf], class_name)
+        cases.extend(cls(name) for name in cls.__dict__ if name.startswith('test_') and callable(getattr(cls, name)))
     result = loader.run_suite(OdooSuite(cases))
     print("DAILY_DISCOUNT_TARGET_TESTS", result.testsRun,
           result.failures_count, result.errors_count, result.skipped)
-    assert result.testsRun >= 21 and result.failures_count == result.errors_count == result.skipped == 0
+    assert result.testsRun >= 68 and result.failures_count == result.errors_count == result.skipped == 0
 finally:
     socket.socket.connect = original_connect
     env.cr.rollback()

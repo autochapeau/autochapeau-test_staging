@@ -152,7 +152,7 @@ class Rule(models.Model):
     def _matching_rules(self, user, team, company, date, kind, category):
         rules = self.search([('company_id', '=', company.id), ('date_from', '<=', date),
             '|', ('date_to', '=', False), ('date_to', '>=', date)])
-        rules = rules.filtered(lambda rule: (kind, category.id) in rule._category_keys())
+        rules = rules.filtered(lambda rule: rule.commission_basis == 'invoice' and (kind, category.id) in rule._category_keys())
         personal = rules.filtered(lambda rule: rule.scope == 'people' and user in rule._scope_users())
         # Explicit personal rules override a team's default for this category.
         return personal or rules.filtered(lambda rule: rule.scope == 'team' and rule.team_id == team)
@@ -161,6 +161,9 @@ class Rule(models.Model):
                     'category_id', 'service_category_id', 'rate', 'date_from', 'date_to', 'tier_ids', 'calculation_method')
     def _check_rule(self):
         for rule in self:
+            if rule.commission_basis == 'monthly_target':
+                rule._check_management_rule()
+                continue
             if rule.calculation_method == 'tiers' and not rule.tier_ids:
                 raise ValidationError(_('Add at least one achievement tier, or select Fixed percentage.'))
             if rule.calculation_method == 'fixed' and rule.tier_ids:
@@ -215,8 +218,8 @@ class Entry(models.Model):
     _order = 'date desc, id desc'
     _check_company_auto = True
 
-    invoice_line_id = fields.Many2one('account.move.line', required=True, ondelete='cascade', index=True)
-    move_id = fields.Many2one(related='invoice_line_id.move_id', store=True)
+    invoice_line_id = fields.Many2one('account.move.line', ondelete='cascade', index=True)
+    move_id = fields.Many2one('account.move', compute='_compute_source_move', store=True)
     date = fields.Date(required=True, index=True)
     company_id = fields.Many2one('res.company', required=True, index=True)
     currency_id = fields.Many2one(related='company_id.currency_id')
@@ -387,11 +390,15 @@ class Invoice(models.Model):
                         rate, achievement, personal_target, note = rule._rate_for_invoice_line(line, team, vals['date'])
                         vals.update(rate=rate or 0, rule_id=rule.id, status='review' if note else 'earned', note=note,
                                     achievement_percent=achievement, personal_target=personal_target)
+                vals = move._commission_snapshot_values(line, vals)
                 vals['amount'] = move.company_id.currency_id.round(vals['base'] * vals['rate'] / 100)
                 if vals.get('origin_id'):
                     original_amount = origin.invoice_line_id.amount_currency
                     vals['amount'] = move.company_id.currency_id.round(origin.amount * line.amount_currency / original_amount) if original_amount else 0
                 Entry.create(vals)
+
+    def _commission_snapshot_values(self, line, values):
+        return values
 
     def button_draft(self):
         entries = self.env['sales.commission.entry'].sudo().search([('move_id', 'in', self.ids)])
@@ -459,6 +466,8 @@ class CalculateWizard(models.TransientModel):
                     Entry.search([('move_id', 'in', moves.ids), ('status', '=', 'review')]).unlink()
                 moves._snapshot_commissions()
                 last_id = moves[-1].id
+
+        Entry._calculate_management_periods(self.company_id, self.date_from, self.date_to)
 
         return {'type': 'ir.actions.act_window', 'name': _('Calculated commission entries'),
                 'res_model': 'sales.commission.entry', 'view_mode': 'tree,pivot,form',

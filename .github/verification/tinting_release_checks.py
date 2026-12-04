@@ -9,7 +9,7 @@ from odoo.tests import loader
 from odoo.tests.suite import OdooSuite
 
 assert env.cr.dbname == "autochapeau_prod_test"
-for addon, version in (("sales_region_commission", "17.0.6.5.0"), ("workorder_service_components", "17.0.5.1.0")):
+for addon, version in (("sales_region_commission", "17.0.7.0.0"), ("workorder_service_components", "17.0.5.1.0")):
     installed = env["ir.module.module"].search([("name", "=", addon)])
     assert installed.state == "installed" and installed.latest_version == version, (addon, installed.latest_version)
 source = Path(get_module_path("workorder_service_components")) / "tests/test_service_materials.py"
