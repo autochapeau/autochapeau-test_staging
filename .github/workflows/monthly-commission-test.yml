@@ -1,0 +1,78 @@
+name: Upgrade monthly commissions and discount approvals on TEST
+
+on:
+  push:
+    branches: [codex/monthly-commission-test-release]
+
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Back up TEST, upgrade commission addons and verify
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/admin/custom_addons
+          git diff --cached --quiet
+          git diff --quiet -- sales_region_commission sale_discount_limit ':(exclude)**/__pycache__/**' ':(exclude)**/*.pyc'
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          test "$(git rev-parse FETCH_HEAD)" = 440215979b3478f796701c4d5c8338931bf0ecb8
+          git merge --ff-only FETCH_HEAD
+          sudo -n python3 .github/scripts/odoo_maintenance.py \
+            --service autochapeau_staging_odoo_odoo --database autochapeau_prod_test \
+            --modules sale_discount_limit,sales_region_commission --release-check \
+            --state-file "$(pwd)/$(git rev-parse --git-path monthly-commission-maintenance.json)"
+          container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
+          test -n "$container"
+          healthy=false
+          for attempt in $(seq 1 30); do
+            if sudo docker exec "$container" python3 -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8069/web/health', timeout=10).status == 200"; then
+              healthy=true
+              break
+            fi
+            sleep 3
+          done
+          test "$healthy" = true
+          sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 <<'SMOKE'
+          import json
+          assert env.cr.dbname == 'autochapeau_prod_test'
+          versions = {}
+          for name, version in (
+              ('sales_region_commission', '17.0.11.0.0'), ('sale_discount_limit', '17.0.1.3.0'),
+          ):
+              module = env['ir.module.module'].search([('name', '=', name)], limit=1)
+              assert module.state == 'installed' and module.latest_version == version, (name, module.state, module.latest_version)
+              versions[name] = module.latest_version
+          for model, fields in (
+              ('res.company', ['agency_commission_journal_id', 'agency_commission_debit_account_id', 'agency_commission_credit_account_id']),
+              ('sales.commission.rule', ['discount_band_ids']),
+              ('sales.commission.entry', ['commission_base_amount', 'commission_discount_amount', 'fixed_month']),
+              ('sales.commission.target', ['discount_target_increase']),
+              ('sales.commission.target.member', ['fixed_monthly_commission']),
+              ('sales.commission.discount.review', ['full_amount', 'excess_amount', 'applied_amount']),
+              ('sale.discount.limit', ['max_discount_percent']),
+          ):
+              env[model].search([], limit=1).read(fields)
+          for xmlid in (
+              'action_monthly_commission_booking', 'action_salesperson_discount_limits', 'action_discount_review',
+          ):
+              assert env.ref('sales_region_commission.' + xmlid).exists(), xmlid
+          env.cr.rollback()
+          print('TEST_MONTHLY_COMMISSION_RELEASE=' + json.dumps(versions, sort_keys=True))
+          SMOKE
+          REMOTE
