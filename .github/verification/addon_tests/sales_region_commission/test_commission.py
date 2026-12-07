@@ -6,11 +6,22 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class TestCommissionStudio(TransactionCase):
+    _isolate_commission_company = False
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.env = cls.env(su=True, context=dict(cls.env.context, tracking_disable=True, mail_create_nosubscribe=True, no_reset_password=True))
         company = cls.env.company
+        if cls._isolate_commission_company:
+            partner = cls.env['res.partner'].with_context(no_vat_validation=True).create({
+                'name': 'Monthly commission test company', 'is_company': True, 'street': 'Local test address',
+                'vat': 'MTH-QA', 'company_registry': 'MTH-QA-CR', 'country_id': cls.env.ref('base.us').id,
+            })
+            company = cls.env['res.company'].create({
+                'name': partner.name, 'partner_id': partner.id, 'currency_id': company.currency_id.id,
+            })
+            cls.env = cls.env(context=dict(cls.env.context, allowed_company_ids=company.ids))
         Account=cls.env['account.account']
         revenue=Account.create({'name':'Commission test revenue','code':'CSREV','account_type':'income','company_id':company.id})
         receivable=Account.create({'name':'Commission test receivable','code':'CSREC','account_type':'asset_receivable','reconcile':True,'company_id':company.id})
@@ -27,7 +38,11 @@ class TestCommissionStudio(TransactionCase):
         model=cls.env['fleet.vehicle.model'].create({'name':'Commission test model','brand_id':brand.id})
         cls.vehicle=cls.env['fleet.vehicle'].create({'model_id':model.id,'license_plate':'CS-LOCAL','vin_sn':'CSLOCALTEST000001','driver_id':cls.partner_a.id})
         cls.product_a=cls.env['product.product'].create({'name':'Commission base product','detailed_type':'consu','property_account_income_id':revenue.id})
-        cls.tax_sale_a=cls.env['account.tax'].create({'name':'Commission test VAT','amount':15,'amount_type':'percent','type_tax_use':'sale','company_id':company.id})
+        tax_group = cls.env['account.tax.group'].create({'name': 'Commission test VAT', 'company_id': company.id})
+        cls.tax_sale_a = cls.env['account.tax'].create({
+            'name': 'Commission test VAT', 'amount': 15, 'amount_type': 'percent', 'type_tax_use': 'sale',
+            'company_id': company.id, 'tax_group_id': tax_group.id,
+        })
         cls.alice = new_test_user(cls.env, login='commission_alice', groups='sales_region_commission.group_user', company_id=company.id, company_ids=[Command.set([company.id])])
         cls.bob = new_test_user(cls.env, login='commission_bob', groups='sales_region_commission.group_user', company_id=company.id, company_ids=[Command.set([company.id])])
         cls.manager = new_test_user(cls.env, login='commission_manager', groups='sales_region_commission.group_manager', company_id=company.id, company_ids=[Command.set([company.id])])

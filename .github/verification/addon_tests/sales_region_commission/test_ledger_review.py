@@ -1,9 +1,24 @@
 from odoo import Command, fields
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from .test_accounting import TestCommissionAccrual
 
 
 class TestLedgerReview(TestCommissionAccrual):
+    def configure_agency_accruals(self):
+        company = self.env.company
+        debit, credit = self.env['account.account'].create([
+            {'name': 'Agency expense', 'code': 'CSAGE', 'account_type': 'expense', 'company_id': company.id},
+            {'name': 'Agency payable', 'code': 'CSAGP', 'account_type': 'liability_current', 'company_id': company.id},
+        ])
+        journal = self.env['account.journal'].create({
+            'name': 'Agency commission', 'code': 'CSAG', 'type': 'general', 'company_id': company.id,
+        })
+        company.write({
+            'agency_commission_accrual_enabled': True, 'agency_commission_journal_id': journal.id,
+            'agency_commission_debit_account_id': debit.id, 'agency_commission_credit_account_id': credit.id,
+        })
+        return journal, debit, credit
+
     def external_invoice(self, price=1000, agency=200):
         invoice = self.invoice(price=price)
         order = invoice.invoice_line_ids.sale_line_ids.order_id
@@ -42,8 +57,12 @@ class TestLedgerReview(TestCommissionAccrual):
         self.assertTrue(entry.sales_ineligible)
         self.assertEqual(entry.amount, 0)
 
-    def test_video_agency_deducts_base_and_books_same_accounts_after_posting(self):
+    def test_video_agency_deducts_base_and_books_separate_monthly_settings(self):
+        journal, debit, credit = self.configure_agency_accruals()
+        centre, other_centre = self.analytic_accounts()
         invoice, order, partner = self.external_invoice()
+        order.analytic_account_id = centre
+        invoice.invoice_line_ids.analytic_distribution = {str(other_centre.id): 100}
         self.assertFalse(self.entries(invoice))
         invoice.action_post()
         sale = self.entries(invoice).filtered(lambda e: e.entry_kind == 'sale')
@@ -55,14 +74,50 @@ class TestLedgerReview(TestCommissionAccrual):
         self.assertEqual(agency.amount, 200)
         self.assertEqual(agency.agency_partner_id, partner)
         self.assertEqual(agency.base, 0)  # Do not double count invoice revenue.
+        self.assertFalse(agency.accrual_move_id | sale.accrual_move_id)
+        self.book_month()
+        self.assertEqual(sale.accrual_move_id.journal_id, self.accrual_journal)
         self.assertEqual(agency.accrual_move_id.state, 'posted')
-        self.assertEqual(agency.accrual_move_id.journal_id, self.accrual_journal)
-        liability = agency.accrual_move_id.line_ids.filtered(lambda l: l.partner_id == partner and l.account_id == self.payable)
+        self.assertEqual(agency.accrual_move_id.journal_id, journal)
+        expense, liability = (
+            agency.accrual_move_id.line_ids.filtered(lambda line: line.account_id == account)
+            for account in (debit, credit)
+        )
+        self.assertEqual(expense.debit, 200)
+        self.assertEqual(expense.analytic_distribution, {str(centre.id): 100})
         self.assertEqual(liability.credit, 200)
+        self.assertEqual(agency.accrual_move_id.partner_id, partner)
+        self.assertEqual(agency.accrual_move_id.line_ids.partner_id, partner)
         invoice._snapshot_commissions()
         self.assertEqual(len(self.entries(invoice)), 2)
 
+    def test_agency_uses_order_line_distribution_when_order_account_is_empty(self):
+        self.configure_agency_accruals()
+        centre_a, centre_b = self.analytic_accounts()
+        invoice, order, partner = self.external_invoice()
+        order.analytic_account_id = False
+        order.order_line.analytic_distribution = {str(centre_a.id): 60, str(centre_b.id): 40}
+        invoice.invoice_line_ids.analytic_distribution = {str(centre_a.id): 100}
+        invoice.action_post()
+        self.book_month(kind='agency')
+        agency = self.entries(invoice).filtered(lambda entry: entry.entry_kind == 'agency')
+        lines = agency.accrual_move_id.line_ids.filtered('debit')
+        self.assertEqual({next(iter(line.analytic_distribution)): line.debit for line in lines},
+                         {str(centre_a.id): 120, str(centre_b.id): 80})
+        self.assertEqual(agency.accrual_move_id.line_ids.partner_id, partner)
+
+    def test_agency_settings_require_separate_accounts_and_journal(self):
+        company = self.env.company
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            company.write({
+                'agency_commission_accrual_enabled': True,
+                'agency_commission_journal_id': self.accrual_journal.id,
+                'agency_commission_debit_account_id': self.expense.id,
+                'agency_commission_credit_account_id': self.payable.id,
+            })
+
     def test_video_partial_agency_refund_preserves_original_fixed_amount(self):
+        self.configure_agency_accruals()
         invoice, order, partner = self.external_invoice()
         invoice.action_post()
         if 'commission_autochapeau_amount' in order._fields:
@@ -79,7 +134,9 @@ class TestLedgerReview(TestCommissionAccrual):
         self.assertEqual(sale.amount, -20)
         self.assertEqual(agency.amount, -50)
         self.assertEqual(agency.agency_partner_id, partner)
+        self.book_month()
         self.assertEqual(agency.accrual_move_id.state, 'posted')
+        self.assertEqual(agency.accrual_move_id, self.entries(invoice).filtered(lambda e: e.entry_kind == 'agency').accrual_move_id)
 
     def test_video_partial_invoices_allocate_fixed_agency_once(self):
         invoice, order, partner = self.external_invoice()
@@ -115,10 +172,12 @@ class TestLedgerReview(TestCommissionAccrual):
         with self.assertRaises(AccessError):
             entries.with_user(self.alice).action_book_selected()
         self.admin.groups_id |= self.env.ref('account.group_account_manager')
-        entries.with_user(self.admin).action_book_selected()
+        action = entries.with_user(self.admin).action_book_selected()
+        self.assertEqual(action['res_model'], 'sales.commission.monthly.booking')
+        self.book_month()
         moves = entries.accrual_move_id
-        self.assertEqual(len(moves), 2)
-        entries.with_user(self.admin).action_book_selected()
+        self.assertEqual(len(moves), 1)
+        self.book_month()
         self.assertEqual(entries.accrual_move_id, moves)
 
     def test_video_dashboard_own_rules_estimate_and_eligibility_access(self):
@@ -143,6 +202,7 @@ class TestLedgerReview(TestCommissionAccrual):
         self.env.company.commission_accrual_enabled = True
         booked = self.invoice(price=1000)
         booked.action_post()
+        self.book_month()
         with self.assertRaises(UserError):
             self.entries(booked).with_user(self.admin).action_recalculate_unbooked()
 

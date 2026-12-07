@@ -15,7 +15,7 @@
   <filter name="review" position="after"><filter name="ineligible" string="Excluded own sales" domain="[('sales_ineligible','=',True)]"/><filter name="agency" string="Agency commissions" domain="[('entry_kind','=','agency')]"/><filter name="monthly_management" string="Monthly management" domain="[('entry_kind','=','manager')]"/></filter>
  </field></record>
  <record id="action_book_selected_commissions" model="ir.actions.server">
-  <field name="name">Book selected commission accruals</field><field name="model_id" ref="model_sales_commission_entry"/>
+  <field name="name">Book commission accruals</field><field name="model_id" ref="model_sales_commission_entry"/>
   <field name="binding_model_id" ref="model_sales_commission_entry"/><field name="binding_view_types">list</field>
   <field name="groups_id" eval="[(4, ref('sales_region_commission.group_admin'))]"/>
   <field name="state">code</field><field name="code">action = records.action_book_selected()</field>

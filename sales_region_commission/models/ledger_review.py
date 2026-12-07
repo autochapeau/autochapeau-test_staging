@@ -77,6 +77,7 @@ class Entry(models.Model):
     gross_base = fields.Monetary(string='Net before agency commission', readonly=True)
     agency_deduction = fields.Monetary(string='Agency commission deduction', readonly=True)
     agency_partner_id = fields.Many2one('res.partner', string='Agency salesperson', readonly=True)
+    commission_agency_analytics = fields.Json(readonly=True, copy=False)
     sales_ineligible = fields.Boolean(string='Not eligible for own sales commission', readonly=True)
     _sql_constraints = [('agency_invoice_order_unique', 'unique(source_invoice_id, source_order_id, entry_kind)',
                          'An agency commission already exists for this invoice and order.')]
@@ -97,8 +98,8 @@ class Entry(models.Model):
 
     def action_book_selected(self):
         """All-or-nothing booking through the same ACLs and idempotent accounting code."""
-        self.action_accrue()
-        return {'type': 'ir.actions.client', 'tag': 'reload'}
+        action = self.action_accrue()
+        return action if isinstance(action, dict) else {'type': 'ir.actions.client', 'tag': 'reload'}
 
     def action_recalculate_unbooked(self):
         if not self.env.user.has_group('account.group_account_manager') or not self.env.user.has_group('sales_region_commission.group_admin'):
@@ -111,7 +112,7 @@ class Entry(models.Model):
         for invoice in invoices.sorted('id'):
             self.env.cr.execute('SELECT id FROM account_move WHERE id=%s FOR UPDATE', [invoice.id])
         entries = self.sudo().search([('move_id', 'in', invoices.ids)])
-        if entries.accrual_move_id or self.sudo().search_count([('origin_id', 'in', entries.ids)]):
+        if entries.accrual_move_id or entries.filtered('commission_booking_month') or self.sudo().search_count([('origin_id', 'in', entries.ids)]):
             raise UserError(_('Booked commissions and invoices linked to calculated credit notes retain their original snapshots.'))
         entries.unlink()
         invoices.sudo()._snapshot_commissions()
@@ -149,17 +150,21 @@ class Invoice(models.Model):
     def _commission_snapshot_values(self, line, values):
         values = super()._commission_snapshot_values(line, values)
         values.update(discount_percent=line.discount, gross_base=values['base'])
+        agency_analytics = {}
         if values.get('origin_id'):
             origin = self.env['sales.commission.entry'].sudo().browse(values['origin_id'])
             denominator = origin.invoice_line_id.amount_currency
             allocation = origin.agency_deduction * line.amount_currency / denominator if denominator else 0
             excluded = origin.sales_ineligible
+            agency_analytics = origin.commission_agency_analytics or {}
         else:
             allocation = line._commission_agency_allocation()
+            if allocation and len(line.sale_line_ids) == 1:
+                agency_analytics = line.sale_line_ids.analytic_distribution or {}
             user = self.env['res.users'].browse(values.get('user_id'))
             excluded = bool(user.commission_sales_ineligible)
         values.update(agency_deduction=allocation, base=values['base'] - allocation,
-                      sales_ineligible=excluded)
+                      sales_ineligible=excluded, commission_agency_analytics=agency_analytics)
         if excluded:
             values.update(rate=0, status='earned', note=_('No own-sales commission: salesperson eligibility checkbox is selected.'))
         return values
@@ -190,10 +195,15 @@ class Invoice(models.Model):
                     not entry.agency_deduction and entry.invoice_line_id._commission_agency_allocation() for entry in lines)
                 if legacy:
                     amount = invoice.company_id.currency_id.round(sum(entry.invoice_line_id._commission_agency_allocation() for entry in lines))
+                account = order.analytic_account_id
+                analytics = origin.commission_agency_analytics if origin else (
+                    {str(account.id): 100} if account else {}
+                )
                 Entry.create({
                     'entry_kind': 'agency', 'source_invoice_id': invoice.id, 'source_order_id': order_id,
                     'company_id': invoice.company_id.id, 'date': invoice.invoice_date or invoice.date,
                     'team_id': order.team_id.id, 'agency_partner_id': partner.id,
+                    'commission_agency_analytics': analytics,
                     'base': 0, 'gross_base': 0, 'rate': 0, 'amount': amount,
                     'status': 'earned' if partner and not legacy else 'review',
                     'note': (_('Historical salesperson snapshots predate the agency deduction. Finance must recalculate unbooked invoice commissions before booking.') if legacy

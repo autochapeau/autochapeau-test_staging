@@ -1,0 +1,67 @@
+<odoo>
+    <record id="settings_agency_commission_accounting" model="ir.ui.view">
+        <field name="name">Agency commission accounting settings</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="settings_commission_accounting"/>
+        <field name="arch" type="xml">
+            <block name="commission_accrual_settings" position="after">
+                <block title="Agency commission accruals" name="agency_commission_accrual_settings">
+                    <setting string="Enable monthly agency commission accruals"
+                             help="Use a dedicated journal and accounts. Expenses use the order analytics and the agency salesperson is the journal partner."
+                             company_dependent="1">
+                        <field name="agency_commission_accrual_enabled"/>
+                        <div class="content-group" invisible="not agency_commission_accrual_enabled">
+                            <div class="row mt16">
+                                <label for="agency_commission_journal_id" class="col-lg-4 o_light_label"/>
+                                <field name="agency_commission_journal_id" required="agency_commission_accrual_enabled"
+                                       domain="[('company_id', '=', company_id), ('type', '=', 'general')]"/>
+                            </div>
+                            <div class="row mt16">
+                                <label for="agency_commission_debit_account_id" class="col-lg-4 o_light_label"/>
+                                <field name="agency_commission_debit_account_id" required="agency_commission_accrual_enabled"
+                                       domain="[('company_id', '=', company_id), ('deprecated', '=', False), ('account_type', 'in', ['expense', 'expense_direct_cost', 'expense_depreciation'])]"/>
+                            </div>
+                            <div class="row mt16">
+                                <label for="agency_commission_credit_account_id" class="col-lg-4 o_light_label"/>
+                                <field name="agency_commission_credit_account_id" required="agency_commission_accrual_enabled"
+                                       domain="[('company_id', '=', company_id), ('deprecated', '=', False), ('account_type', 'in', ['liability_current', 'liability_non_current', 'liability_payable'])]"/>
+                            </div>
+                        </div>
+                    </setting>
+                </block>
+            </block>
+        </field>
+    </record>
+
+    <record id="view_monthly_commission_booking_form" model="ir.ui.view">
+        <field name="name">sales.commission.monthly.booking.form</field>
+        <field name="model">sales.commission.monthly.booking</field>
+        <field name="arch" type="xml">
+            <form string="Book monthly commissions">
+                <group>
+                    <field name="company_id" options="{'no_create': True}" groups="base.group_multi_company"/>
+                    <field name="month"/>
+                    <field name="kind"/>
+                    <field name="include_earlier"/>
+                </group>
+                <footer>
+                    <button name="action_book" string="Post journal entries" type="object" class="btn-primary"
+                            confirm="Post the eligible commission amounts for the selected month?"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_monthly_commission_booking" model="ir.actions.act_window">
+        <field name="name">Book monthly commissions</field>
+        <field name="res_model">sales.commission.monthly.booking</field>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_monthly_commission_booking_form"/>
+        <field name="target">new</field>
+        <field name="groups_id" eval="[(4, ref('group_admin'))]"/>
+    </record>
+
+    <menuitem id="menu_monthly_commission_booking" name="Book monthly commissions" parent="menu_root"
+              action="action_monthly_commission_booking" sequence="7" groups="group_admin"/>
+</odoo>

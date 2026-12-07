@@ -5,3 +5,4 @@ from . import user_access
 from . import discount_target
 from . import ledger_review
 from . import management
+from . import monthly_accounting

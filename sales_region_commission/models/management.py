@@ -152,10 +152,8 @@ class Entry(models.Model):
         for company in self.env['res.company'].sudo().search([]):
             self.with_company(company)._calculate_management_periods(company, end.replace(day=1), end)
 
-    def _accrue_commissions(self):
-        managers = self.filtered(lambda e: e.entry_kind == 'manager')
-        result = super(Entry, self - managers)._accrue_commissions()
-        for entry in managers.sudo().sorted('id'):
+    def _accrue_management_commissions(self):
+        for entry in self.sudo().sorted('id'):
             self.env.cr.execute('SELECT id FROM sales_commission_entry WHERE id=%s FOR UPDATE', [entry.id])
             entry.invalidate_recordset(['accrual_move_id'])
             if entry.accrual_move_id or entry.status != 'earned' or entry.currency_id.is_zero(entry.amount):
@@ -163,7 +161,9 @@ class Entry(models.Model):
             company = entry.company_id
             if not company.commission_accrual_enabled:
                 continue
-            company._check_commission_accounting()
+            company._validate_commission_accounts(
+                company.commission_journal_id, company.commission_debit_account_id, company.commission_credit_account_id,
+            )
             commands = []
             for account, balance in ((company.commission_debit_account_id, entry.amount),
                                      (company.commission_credit_account_id, -entry.amount)):
@@ -179,7 +179,6 @@ class Entry(models.Model):
             })
             move.action_post()
             entry.accrual_move_id = move
-        return result
 
 
 class Move(models.Model):
@@ -188,4 +187,4 @@ class Move(models.Model):
     commission_management_entry_id = fields.Many2one('sales.commission.entry', readonly=True, copy=False, ondelete='restrict')
 
     def _is_commission_generated(self):
-        return self.filtered(lambda m: m.commission_source_invoice_id or m.commission_management_entry_id)
+        return self.filtered(lambda m: m.commission_source_invoice_id or m.commission_management_entry_id or m.commission_month)

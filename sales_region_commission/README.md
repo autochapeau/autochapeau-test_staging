@@ -54,18 +54,29 @@ The transaction suite covers posted net amounts, discounts/tax, service categori
 Runtime test configurations, restored databases, local QA accounts and preview invoices belong under `outputs/`, outside the addon. Never deploy those fixtures or use sample test rates as business commission policy.
 
 
-## Accounting accruals (17.0.2.0.0)
+## Monthly accounting accruals
 
-Accounting / Configuration / Settings / Sales commission accruals contains per-company activation, a miscellaneous journal, a debit expense account and a credit liability/payable account. Activation defaults to off. The journal and both accounts must be valid, active, same-company and in company currency. Expense and liability accounts must differ. A shortcut is also available in Commission Studio for authorized finance/settings users.
+Open Accounting configuration in Commission Studio to enable accruals per company.
+Configure a miscellaneous journal, a debit expense account and a credit liability
+account for sales commissions. Set separate values in Agency commission accruals
+for Extern orders.
 
-When enabled, posting a customer invoice snapshots its commission and posts a balanced miscellaneous entry: debit commission expense, credit commission payable. Lines retain the salesperson's partner. Review entries and zero commissions are never booked. Repeated booking does not create duplicates; invoice-row locks serialize booking.
+With Commission Administrator and Accounting Administrator access, open
+**Book monthly commissions** in Commission Studio, select a completed month
+and post the journal entries. The wizard books eligible ledger rows for the
+whole month. Each beneficiary and commission type gets one accounting entry
+with expense amounts grouped by analytic distribution. Agency entries use the
+order analytics and the agency salesperson as the journal partner. Amounts
+without source analytics are shown as unallocated expense.
 
-Credit notes debit the original payable and credit the original expense for the refunded commission. Original journal/account snapshots are used even if settings change or future accruals are disabled. An original commission that was never booked cannot create a negative liability on refund.
-
-The ledger shows Accounting status and its accrual entry. The invoice's Commission accounting tab preserves accruals and reversals. Resetting/cancelling the source posts a reversal dated today and keeps the original journal entry. Reposting creates a fresh accrual. Normal fiscal locks and accounting validation apply; failures roll back the operation. Generated entries and financial lines cannot be manually edited, reset, reversed or deleted. Standard payable reconciliation remains supported.
-
-Historical calculation never posts accruals silently. Booking historical pending entries requires both Commission Administrator and Accounting Administrator roles, with company configuration enabled. Book original commissions before old credit notes. Upgrading preserves v1 commission values and leaves accounting disabled until configured. Accruals recognize liabilities only; normal payment and reconciliation remain separate.
-
+The ledger links each booked row to its monthly entry, also visible on the
+invoice's Commission accounting tab. Credit notes carry negative commission and
+use the original expense and payable accounts when already booked. Use a credit
+note to adjust invoices included in a closed month. For late or backdated
+commissions, select a later open month and **Include earlier unbooked
+commissions**. Previously posted invoice-level accruals keep their existing
+links and reversal workflow, and are excluded from monthly booking. Payment
+and payable reconciliation use standard accounting workflows.
 
 ## Dedicated user access tab (17.0.2.1.0)
 
@@ -128,9 +139,8 @@ permissions, company/scope checks and invoice locks as individual booking.
 Extern orders allocate their fixed agency commission proportionally over invoiced
 untaxed lines (including partial invoices), deducting it from the salesperson's
 commission base. A separate agency ledger liability appears only after invoice
-posting. It uses the same configured expense/payable journal and the agency
-salesperson as partner. Credit notes retain the original deduction and liability;
-resetting an invoice reverses its generated journal entries.
+posting. Monthly booking uses the dedicated agency journal and the agency
+salesperson as partner. Credit notes retain the original commission deduction.
 
 Rules default to the existing individual-invoice method. The optional Monthly
 management basis uses Team Leader / Commission Manager roots and descendants.

@@ -64,7 +64,7 @@ export const GUIDE_TOPICS = [
       steps: [
         ['فعّل Recognize commission liabilities، واختار يومية قيود متنوعة من نفس الشركة.', 'Enable Recognize commission liabilities and select a miscellaneous journal in the same company.'],
         ['اختار Debit account للمصروف وCredit account للالتزام أو المستحق، واحفظ الإعدادات.', 'Choose an expense Debit account and a liability/payable Credit account, then save.'],
-        ['مع ترحيل فاتورة العميل، العمولة المحسوبة غير الصفرية بتعمل قيد: مدين مصروف العمولة ودائن مستحق العمولة. الـCredit note بيعكس العمولة على الحسابات الأصلية.', 'Posting a customer invoice accrues nonzero calculated commission: debit commission expense and credit commission payable. Credit notes reverse the original accounts.'],
+        ['بعد انتهاء الشهر، افتح Book monthly commissions من Commission Studio ورحّل القيد المجمع لكل مندوب. عمولات الوكالة ليها إعدادات حسابات ويومية منفصلة.', 'After month end, use Book monthly commissions in Commission Studio to post one entry per beneficiary and type. Set up a separate journal and accounts for agency commissions.'],
       ], tip: ['الإعدادات لكل شركة، والتفعيل اختياري. القيد إثبات استحقاق؛ صرف العمولة والتسوية بيتعملوا بإجراءات الحسابات المعتادة.', 'Settings are per company and activation is optional. Accruals recognize liabilities; payment and reconciliation use normal accounting procedures.'] },
     { id: 'calculate', menu: 'menu_calculate', image: 'calculate.jpg',
       title: ['مراجعة الفواتير القديمة', 'Calculate historical invoices'], label: ['احتساب تاريخي', 'Historical calculation'],

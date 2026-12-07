@@ -8,7 +8,7 @@ export const COMMISSION_APP = 'sales_region_commission.menu_root';
 const icons = {
     menu_dashboard: 'fa-th-large', menu_ledger: 'fa-list-alt', menu_targets: 'fa-bullseye',
     menu_rules: 'fa-sliders', menu_teams: 'fa-sitemap', menu_calculate: 'fa-calculator',
-    menu_service_category: 'fa-tags', menu_accounting_settings: 'fa-university',
+    menu_service_category: 'fa-tags', menu_monthly_commission_booking: 'fa-calendar-check-o', menu_accounting_settings: 'fa-university',
     menu_user_access: 'fa-user-circle-o', menu_guide: 'fa-book',
 };
 export function commissionMenus(menu) {
