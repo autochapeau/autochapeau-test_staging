@@ -159,7 +159,7 @@ class Entry(models.Model):
             months = {date.replace(day=1) for date in self.mapped('date')}
             if len(self.company_id) != 1 or len(months) != 1:
                 raise UserError(_('Select commissions from one company and month.'))
-            kinds = set(self.mapped('entry_kind'))
+            kinds = {'sale' if kind == 'fixed' else kind for kind in self.mapped('entry_kind')}
             action['context'] = {
                 'default_company_id': self.company_id.id,
                 'default_month': months.pop(),

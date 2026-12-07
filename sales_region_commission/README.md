@@ -101,6 +101,19 @@ The user tab distinguishes **Automatic teams from Team Leader** (read-only) from
 
 All nine Guide chapters are readable by every app user. Each chapter has screen instructions, a field/metric reference, a worked example and practical FAQ; Overview also provides a setup checklist. Examples cover discounts and VAT, mixed product/service rates, dated rule changes, partial/FX refunds, target rollups, role and leader scope, debit/credit accruals, and historical retry. Only permitted screens have Open screen links. Static examples never query business data.
 
+## Fixed monthly salesperson commission
+
+Set **Fixed Monthly Commission** on each salesperson's row in **Sales
+Targets**. The target covering the last day of the month provides the
+amount. The salesperson earns it once per month, even without any sales or
+achievement. Use Calculate posted commissions to preview closed months in
+the ledger. Book monthly commissions also calculates any pending fixed amounts
+for the selected month and posts a separate expense line in the salesperson's
+monthly journal entry. It uses the team's sales analytic account when
+configured. The fixed amount is available for every month of a longer target,
+while the target amounts measure sales. Enter the fixed amount before posting
+the salesperson's monthly journal entry.
+
 ## Invoice discount policy
 
 Open a Commission Rule and use **Add standard discount bands** to enable the

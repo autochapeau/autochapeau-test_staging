@@ -1,0 +1,45 @@
+<odoo>
+    <record id="target_member_fixed_commission_form" model="ir.ui.view">
+        <field name="name">Fixed monthly commission by target member</field>
+        <field name="model">sales.commission.target</field>
+        <field name="inherit_id" ref="target_form_periods"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='member_target_ids']/tree/field[@name='effective_amount']" position="after">
+                <field name="fixed_monthly_commission"/>
+            </xpath>
+        </field>
+    </record>
+    <record id="entry_fixed_commission_form" model="ir.ui.view">
+        <field name="name">Fixed monthly commission audit</field>
+        <field name="model">sales.commission.entry</field>
+        <field name="inherit_id" ref="entry_review_form"/>
+        <field name="arch" type="xml">
+            <field name="entry_kind" position="after">
+                <field name="fixed_month" invisible="entry_kind != 'fixed'"/>
+                <field name="fixed_target_id" invisible="entry_kind != 'fixed'"/>
+            </field>
+        </field>
+    </record>
+    <record id="entry_fixed_commission_search" model="ir.ui.view">
+        <field name="name">Fixed monthly commission filter</field>
+        <field name="model">sales.commission.entry</field>
+        <field name="inherit_id" ref="entry_review_search"/>
+        <field name="arch" type="xml">
+            <filter name="monthly_management" position="after">
+                <filter name="fixed_monthly" string="Fixed Monthly Commission" domain="[('entry_kind', '=', 'fixed')]"/>
+            </filter>
+        </field>
+    </record>
+    <record id="calculate_fixed_commission_form" model="ir.ui.view">
+        <field name="name">Calculate fixed monthly commission</field>
+        <field name="model">sales.commission.calculate</field>
+        <field name="inherit_id" ref="calculate_form"/>
+        <field name="arch" type="xml">
+            <field name="retry_review" position="after">
+                <div colspan="2" class="text-muted">
+                    This also prepares fixed salesperson commissions for completed months ending within the selected period.
+                </div>
+            </field>
+        </field>
+    </record>
+</odoo>

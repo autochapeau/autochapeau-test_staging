@@ -465,6 +465,7 @@ class CalculateWizard(models.TransientModel):
                 last_id = moves[-1].id
 
         Entry._calculate_management_periods(self.company_id, self.date_from, self.date_to)
+        Entry._calculate_fixed_periods(self.company_id, self.date_from, self.date_to)
 
         return {'type': 'ir.actions.act_window', 'name': _('Calculated commission entries'),
                 'res_model': 'sales.commission.entry', 'view_mode': 'tree,pivot,form',

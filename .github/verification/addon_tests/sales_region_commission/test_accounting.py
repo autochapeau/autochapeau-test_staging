@@ -33,6 +33,110 @@ class TestCommissionAccrual(commission_tests.TestCommissionStudio):
             for name in ('Commission centre A', 'Commission centre B')
         ])
 
+    def fixed_target(self, amount=125, start='2026-11-01', period_type='month', team=None):
+        return self.env['sales.commission.target'].create({
+            'team_id': (team or self.branch).id, 'month': start, 'period_type': period_type, 'amount': 1000,
+            'member_target_ids': [Command.create({
+                'user_id': self.alice.id, 'amount': 1000, 'fixed_monthly_commission': amount,
+            })],
+        })
+
+    def fixed_entries(self):
+        return self.env['sales.commission.entry'].search([
+            ('company_id', '=', self.env.company.id), ('entry_kind', '=', 'fixed'),
+        ])
+
+    def test_calculate_then_book_fixed_commission_without_invoices(self):
+        target = self.fixed_target()
+        preview = self.env['sales.commission.calculate'].with_user(self.admin).create({
+            'date_from': '2026-11-01', 'date_to': '2026-11-30',
+        })
+        preview.action_calculate()
+        preview.action_calculate()
+        fixed = self.fixed_entries()
+        self.assertEqual(len(fixed), 1)
+        self.assertEqual(fixed.fixed_target_id, target)
+        self.assertEqual(fixed.user_id, self.alice)
+        self.assertEqual(fixed.amount, 125)
+        self.assertFalse(fixed.invoice_line_id)
+        self.assertFalse(fixed.accrual_move_id)
+        self.assertEqual(fixed.with_user(self.admin).accounting_status, 'pending')
+        self.book_month()
+        move = fixed.accrual_move_id
+        self.assertEqual(move.state, 'posted')
+        self.assertEqual(move.line_ids.partner_id, self.alice.partner_id)
+        self.assertEqual(move.line_ids.filtered(lambda line: line.account_id == self.expense).debit, 125)
+        self.assertEqual(move.line_ids.filtered(lambda line: line.account_id == self.payable).credit, 125)
+        self.assertEqual(sum(move.line_ids.mapped('balance')), 0)
+        target.member_target_ids.fixed_monthly_commission = 250
+        preview.action_calculate()
+        self.book_month()
+        self.assertEqual(self.fixed_entries(), fixed)
+        self.assertEqual(fixed.amount, 125)
+        self.assertEqual(fixed.accrual_move_id, move)
+
+    def test_fixed_and_sales_commission_share_move_but_have_separate_expense_lines(self):
+        target = self.fixed_target(amount=50)
+        centre = self.analytic_accounts()[:1]
+        self.branch.sales_analytic_account_id = centre
+        invoice = self.invoice(price=1000)
+        invoice.invoice_line_ids.analytic_distribution = {str(centre.id): 100}
+        invoice.action_post()
+        self.book_month(kind='sale')
+        fixed = self.fixed_entries()
+        ordinary = self.entries(invoice)
+        self.assertEqual(fixed.accrual_move_id, ordinary.accrual_move_id)
+        move = fixed.accrual_move_id
+        expenses = move.line_ids.filtered(lambda line: line.account_id == self.expense)
+        self.assertEqual(sorted(expenses.mapped('debit')), [50, 100])
+        fixed_line = expenses.filtered(lambda line: line.debit == 50)
+        self.assertIn('Fixed monthly commission', fixed_line.name)
+        self.assertEqual(fixed_line.analytic_distribution, {str(centre.id): 100})
+        self.assertEqual(move.line_ids.filtered(lambda line: line.account_id == self.payable).credit, 150)
+        self.assertEqual(target.effective_amount, 1000)
+
+    def test_fixed_commission_repeats_monthly_and_survives_target_redistribution(self):
+        target = self.fixed_target(start='2026-10-01', period_type='quarter')
+        original_member = target.member_target_ids
+        target.action_distribute_members()
+        self.assertIn(original_member, target.member_target_ids)
+        self.assertEqual(original_member.fixed_monthly_commission, 125)
+        preview = self.env['sales.commission.calculate'].with_user(self.admin).create({
+            'date_from': '2026-10-01', 'date_to': '2026-11-30',
+        })
+        preview.action_calculate()
+        self.assertEqual(set(str(date) for date in self.fixed_entries().mapped('fixed_month')),
+                         {'2026-10-01', '2026-11-01'})
+        self.book_month('2026-11-01', include_earlier=True)
+        october = self.fixed_entries().filtered(lambda entry: entry.fixed_month.month == 10)
+        november = self.fixed_entries() - october
+        self.assertFalse(october.accrual_move_id)
+        self.assertEqual(november.accrual_move_id.state, 'posted')
+        self.book_month('2026-10-01')
+        self.assertEqual(october.accrual_move_id.state, 'posted')
+        self.assertEqual(len(self.fixed_entries().accrual_move_id), 2)
+
+    def test_duplicate_monthly_fixed_amounts_for_one_salesperson_are_rejected(self):
+        self.fixed_target()
+        second = self.env['crm.team'].create({
+            'name': 'Additional commission team', 'company_id': self.env.company.id, 'user_id': self.alice.id,
+        })
+        self.fixed_target(amount=200, team=second)
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            self.book_month()
+        self.assertFalse(self.fixed_entries())
+
+    def test_fixed_amount_cannot_create_second_entry_for_a_closed_month(self):
+        invoice = self.invoice()
+        invoice.action_post()
+        self.book_month()
+        move = self.entries(invoice).accrual_move_id
+        self.fixed_target()
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            self.book_month()
+        self.assertFalse(self.fixed_entries())
+        self.assertEqual(self.entries(invoice).accrual_move_id, move)
+
     def test_balanced_expense_payable_and_idempotency(self):
         centre_a, centre_b = self.analytic_accounts()
         invoices = self.invoice(price=1000) | self.invoice(price=500) | self.invoice(price=400)

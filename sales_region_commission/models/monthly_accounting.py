@@ -57,22 +57,30 @@ class MonthlyCommissionBooking(models.TransientModel):
         domain = [('company_id', '=', company.id), ('commission_month', '=', month),
                   ('commission_month_kind', 'in', list(settings))]
         existing = Move.search(domain)
+        if 'sale' in settings:
+            Ledger._sync_fixed_month(company, month, month_end)
+
+        kinds_to_book = list(settings) + (['fixed'] if 'sale' in settings else [])
         entries = Ledger.sudo().search([
-            ('company_id', '=', company.id), ('entry_kind', 'in', list(settings)),
-            ('move_id.state', '=', 'posted'), ('status', '=', 'earned'), ('amount', '!=', 0),
+            ('company_id', '=', company.id), ('entry_kind', 'in', kinds_to_book),
+            ('status', '=', 'earned'), ('amount', '!=', 0),
             ('accrual_move_id', '=', False), ('commission_booking_month', '=', False),
-            ('date', '<=', month_end),
+            '|', '&', ('entry_kind', '=', 'fixed'), ('fixed_month', '=', month),
+                 '&', ('move_id.state', '=', 'posted'), ('date', '<=', month_end),
         ] + ([] if self.include_earlier else [('date', '>=', month)]))
         if entries:
-            # Lock source invoices in the same order used by invoice reset.
-            self.env.cr.execute(
-                'SELECT id FROM account_move WHERE id IN %s ORDER BY id FOR UPDATE',
-                [tuple(entries.move_id.ids)],
-            )
+            invoices = entries.move_id
+            if invoices:
+                # Lock source invoices in the same order used by invoice reset.
+                self.env.cr.execute(
+                    'SELECT id FROM account_move WHERE id IN %s ORDER BY id FOR UPDATE',
+                    [tuple(invoices.ids)],
+                )
             entries.invalidate_recordset(['accrual_move_id', 'commission_booking_month'])
             entries = entries.exists().filtered(
                 lambda entry: not entry.accrual_move_id and not entry.commission_booking_month
-                and entry.move_id.state == 'posted' and not entry.currency_id.is_zero(entry.amount)
+                and (entry.entry_kind == 'fixed' or entry.move_id.state == 'posted')
+                and not entry.currency_id.is_zero(entry.amount)
             )
             existing |= self._book_entries(Move, company, entries, settings, existing, month, month_end)
 
@@ -88,7 +96,13 @@ class MonthlyCommissionBooking(models.TransientModel):
             partner = entry._commission_partner()
             if not partner:
                 raise UserError(_('Set a commission beneficiary on %s before booking.') % entry.move_id.display_name)
-            key = (entry.entry_kind, partner.id)
+            entry_kind = 'sale' if entry.entry_kind == 'fixed' else entry.entry_kind
+            key = (entry_kind, partner.id)
+            if key in closed and entry.entry_kind == 'fixed':
+                raise UserError(_(
+                    '%(person)s already has a posted entry for %(month)s. The fixed commission was not included in that entry.',
+                    person=partner.display_name, month=month.strftime('%Y-%m'),
+                ))
             if key in closed:
                 raise UserError(_(
                     '%(person)s already has a journal entry for this commission type and month. '
@@ -123,7 +137,7 @@ class MonthlyCommissionBooking(models.TransientModel):
                         payable = origin.accrual_move_id.commission_credit_snapshot_id
                 analytics = entry._monthly_commission_amounts()
                 for distribution, amount in analytics:
-                    expense_amounts[(expense, tuple(sorted(distribution.items())))] += amount
+                    expense_amounts[(expense, tuple(sorted(distribution.items())), entry.entry_kind == 'fixed')] += amount
                 payable_amounts[payable] -= entry.amount
                 entry.write({
                     'commission_booked_analytics': analytics,
@@ -132,8 +146,9 @@ class MonthlyCommissionBooking(models.TransientModel):
                 })
 
             commands = []
-            for (account, distribution), amount in expense_amounts.items():
-                values = self._commission_line(account, amount, partner, label, month_end, dict(distribution))
+            for (account, distribution, fixed), amount in expense_amounts.items():
+                line_label = _('Fixed monthly commission') if fixed else label
+                values = self._commission_line(account, amount, partner, line_label, month_end, dict(distribution))
                 if values:
                     commands.append(Command.create(values))
             for account, amount in payable_amounts.items():
@@ -173,6 +188,9 @@ class Entry(models.Model):
 
     def _monthly_commission_amounts(self):
         self.ensure_one()
+        if self.entry_kind == 'fixed':
+            account = self.fixed_analytic_account_id
+            return [({str(account.id): 100} if account else {}, self.amount)]
         if self.entry_kind == 'sale':
             original = self.origin_id.commission_booked_analytics
             if original:

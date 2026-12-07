@@ -91,12 +91,18 @@ class Target(models.Model):
                 raise ValidationError(_("Add active team members or a team manager before distributing the target."))
             users = users.sorted("id")
             share = target.currency_id.round(target.amount / len(users))
-            commands = [Command.clear()]
+            existing = {member.user_id.id: member for member in target.member_target_ids}
+            commands = []
             remaining = target.amount
             for index, user in enumerate(users):
                 amount = target.currency_id.round(remaining if index == len(users) - 1 else share)
                 remaining -= amount
-                commands.append(Command.create({"user_id": user.id, "amount": amount}))
+                member = existing.pop(user.id, False)
+                if member:
+                    commands.append(Command.update(member.id, {"amount": amount}))
+                else:
+                    commands.append(Command.create({"user_id": user.id, "amount": amount}))
+            commands.extend(Command.delete(member.id) for member in existing.values())
             target.write({"member_target_ids": commands})
         return True
 
