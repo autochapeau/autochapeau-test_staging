@@ -1,4 +1,4 @@
-name: Upgrade monthly commissions and discount approvals on TEST
+name: Verify installed commission updates and retain two TEST backups
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - name: Back up TEST, upgrade commission addons and verify
+      - name: Verify TEST commission and discount addons, then retain backups
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -86,11 +86,6 @@ jobs:
           assert after >= 512 * 1024**2, 'Insufficient space for TEST release backup'
           PYTHON
           }
-          retain_test_backups
-          sudo -n python3 .github/scripts/odoo_maintenance.py \
-            --service autochapeau_staging_odoo_odoo --database autochapeau_prod_test \
-            --modules sale_discount_limit,sales_region_commission --release-check \
-            --state-file "$(pwd)/$(git rev-parse --git-path monthly-commission-maintenance.json)"
           container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
           test -n "$container"
           healthy=false
@@ -126,6 +121,13 @@ jobs:
               'action_monthly_commission_booking', 'action_salesperson_discount_limits', 'action_discount_review',
           ):
               assert env.ref('sales_region_commission.' + xmlid).exists(), xmlid
+          env.cr.execute('''
+              SELECT COUNT(*) FROM sales_commission_entry
+               WHERE entry_kind = 'sale'
+                 AND ABS(COALESCE(commission_base_amount, 0)
+                       + COALESCE(commission_discount_amount, 0) - COALESCE(amount, 0)) > 0.005
+          ''')
+          assert env.cr.fetchone()[0] == 0, 'Commission breakdown does not match net amounts'
           env.cr.rollback()
           print('TEST_MONTHLY_COMMISSION_RELEASE=' + json.dumps(versions, sort_keys=True))
           SMOKE
