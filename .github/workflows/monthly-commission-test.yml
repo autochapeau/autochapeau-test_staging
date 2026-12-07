@@ -97,39 +97,46 @@ jobs:
             sleep 3
           done
           test "$healthy" = true
-          sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 <<'SMOKE'
+          sudo docker exec -i "$container" python3 - <<'SMOKE'
           import json
-          assert env.cr.dbname == 'autochapeau_prod_test'
-          versions = {}
-          for name, version in (
-              ('sales_region_commission', '17.0.11.0.0'), ('sale_discount_limit', '17.0.1.3.0'),
-          ):
-              module = env['ir.module.module'].search([('name', '=', name)], limit=1)
-              assert module.state == 'installed' and module.latest_version == version, (name, module.state, module.latest_version)
-              versions[name] = module.latest_version
-          for model, fields in (
-              ('res.company', ['agency_commission_journal_id', 'agency_commission_debit_account_id', 'agency_commission_credit_account_id']),
-              ('sales.commission.rule', ['discount_band_ids']),
-              ('sales.commission.entry', ['commission_base_amount', 'commission_discount_amount', 'fixed_month']),
-              ('sales.commission.target', ['discount_target_increase']),
-              ('sales.commission.target.member', ['fixed_monthly_commission']),
-              ('sales.commission.discount.review', ['full_amount', 'excess_amount', 'applied_amount']),
-              ('sale.discount.limit', ['max_discount_percent']),
-          ):
-              env[model].search([], limit=1).read(fields)
-          for xmlid in (
-              'action_monthly_commission_booking', 'action_salesperson_discount_limits', 'action_discount_review',
-          ):
-              assert env.ref('sales_region_commission.' + xmlid).exists(), xmlid
-          env.cr.execute('''
-              SELECT COUNT(*) FROM sales_commission_entry
-               WHERE entry_kind = 'sale'
-                 AND ABS(COALESCE(commission_base_amount, 0)
-                       + COALESCE(commission_discount_amount, 0) - COALESCE(amount, 0)) > 0.005
-          ''')
-          assert env.cr.fetchone()[0] == 0, 'Commission breakdown does not match net amounts'
-          env.cr.rollback()
-          print('TEST_MONTHLY_COMMISSION_RELEASE=' + json.dumps(versions, sort_keys=True))
+          import odoo
+          from odoo.tools import config
+
+          config.parse_config([])
+          db = 'autochapeau_prod_test'
+          expected = {'sales_region_commission': '17.0.11.0.0', 'sale_discount_limit': '17.0.1.3.0'}
+          fields = {
+              'res.company': ['agency_commission_journal_id', 'agency_commission_debit_account_id', 'agency_commission_credit_account_id'],
+              'sales.commission.rule': ['discount_band_ids'],
+              'sales.commission.entry': ['commission_base_amount', 'commission_discount_amount', 'fixed_month'],
+              'sales.commission.target': ['discount_target_increase'],
+              'sales.commission.target.member': ['fixed_monthly_commission'],
+              'sales.commission.discount.review': ['full_amount', 'excess_amount', 'applied_amount'],
+              'sale.discount.limit': ['max_discount_percent'],
+          }
+          actions = ['action_monthly_commission_booking', 'action_salesperson_discount_limits', 'action_discount_review']
+          with odoo.sql_db.db_connect(db).cursor() as cr:
+              cr.execute('SET TRANSACTION READ ONLY')
+              cr.execute('SELECT name, latest_version FROM ir_module_module WHERE name = ANY(%s) AND state = %s',
+                         [list(expected), 'installed'])
+              installed = dict(cr.fetchall())
+              assert installed == expected, installed
+              for model, names in fields.items():
+                  cr.execute('SELECT name FROM ir_model_fields WHERE model = %s AND name = ANY(%s)', [model, names])
+                  assert sorted(row[0] for row in cr.fetchall()) == sorted(names), (model, names)
+              cr.execute('''SELECT d.name FROM ir_model_data d JOIN ir_act_window a ON a.id = d.res_id
+                            WHERE d.module = 'sales_region_commission' AND d.model = 'ir.actions.act_window' AND d.name = ANY(%s)''',
+                         [actions])
+              assert sorted(row[0] for row in cr.fetchall()) == sorted(actions), actions
+              cr.execute('''
+                  SELECT COUNT(*) FROM sales_commission_entry
+                   WHERE entry_kind = 'sale'
+                     AND ABS(COALESCE(commission_base_amount, 0)
+                           + COALESCE(commission_discount_amount, 0) - COALESCE(amount, 0)) > 0.005
+              ''')
+              assert cr.fetchone()[0] == 0, 'Commission breakdown does not match net amounts'
+              cr.rollback()
+          print('TEST_MONTHLY_COMMISSION_RELEASE=' + json.dumps(installed, sort_keys=True))
           SMOKE
           retain_test_backups
           REMOTE
