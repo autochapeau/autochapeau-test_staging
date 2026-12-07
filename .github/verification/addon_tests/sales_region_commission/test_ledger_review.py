@@ -180,6 +180,91 @@ class TestLedgerReview(TestCommissionAccrual):
         self.book_month()
         self.assertEqual(entries.accrual_move_id, moves)
 
+    def test_invoice_discount_policy_boundaries_and_breakdown(self):
+        self.rule.action_add_standard_discount_bands()
+        self.rule.action_add_standard_discount_bands()
+        self.assertEqual(self.rule.discount_band_ids.mapped('payable_percent'), [120, 100, 75])
+        for discount, adjustment in ((0, 20), (0.01, 0), (10, 0), (10.01, -25), (20, -25), (20.01, 0)):
+            with self.subTest(discount=discount):
+                invoice = self.invoice(price=10000, discount=discount)
+                invoice.action_post()
+                entry = self.entries(invoice)
+                amount = entry.currency_id.round(invoice.amount_untaxed * .1)
+                delta = entry.currency_id.round(amount * adjustment / 100)
+                self.assertTrue(entry.commission_invoice_discount_used)
+                self.assertEqual(entry.commission_invoice_discount, discount)
+                self.assertEqual(entry.commission_adjustment_percent, adjustment)
+                self.assertEqual(entry.commission_base_amount, amount)
+                self.assertEqual(entry.commission_discount_amount, delta)
+                self.assertEqual(entry.amount, entry.currency_id.round(amount + delta))
+
+    def test_invoice_discount_is_weighted_and_uses_each_category_policy(self):
+        self.rule.action_add_standard_discount_bands()
+        service_rule = self.env['sales.commission.rule'].search([
+            ('company_id', '=', self.env.company.id), ('service_category_id', '=', self.service_category.id),
+        ])
+        service_rule.action_add_standard_discount_bands()
+        service_rule.discount_band_ids.filtered(lambda band: band.discount_from == 0.01).adjustment_percent = -10
+        invoice = self.invoice(price=900)
+        service_order = invoice.invoice_line_ids.sale_line_ids.order_id
+        sol = self.env['sale.order.line'].create({
+            'order_id': service_order.id, 'product_id': self.service.id, 'product_uom_qty': 1, 'price_unit': 100,
+        })
+        invoice.invoice_line_ids.copy({
+            'move_id': invoice.id, 'product_id': self.service.id, 'price_unit': 100, 'discount': 20,
+            'sale_line_ids': [Command.set(sol.ids)],
+        })
+        invoice.action_post()
+        entries = self.entries(invoice)
+        self.assertEqual(set(entries.mapped('commission_invoice_discount')), {2})
+        product = entries.filtered(lambda entry: entry.product_id == self.product)
+        service = entries.filtered(lambda entry: entry.product_id == self.service)
+        self.assertEqual(product.commission_adjustment_percent, 0)
+        self.assertEqual(product.amount, 90)
+        self.assertEqual(service.commission_adjustment_percent, -10)
+        self.assertAlmostEqual(service.commission_base_amount, 5.60, places=2)
+        self.assertAlmostEqual(service.amount, 5.04, places=2)
+
+    def test_fixed_invoice_discount_selects_band_and_monthly_booking_uses_net_commission(self):
+        self.rule.action_add_standard_discount_bands()
+        discount_product = self.env['product.product'].create({
+            'name': 'Invoice discount fixture', 'taxes_id': [Command.clear()],
+        })
+        self.env.company.sale_discount_product_id = discount_product
+        invoice = self.invoice(price=1000)
+        invoice.invoice_line_ids.copy({
+            'move_id': invoice.id, 'product_id': discount_product.id, 'price_unit': -150,
+            'sale_line_ids': [Command.clear()],
+        })
+        invoice.action_post()
+        entry = self.entries(invoice).filtered(lambda item: item.product_id == self.product)
+        self.assertEqual(entry.commission_invoice_discount, 15)
+        self.assertEqual(entry.commission_discount_amount, -25)
+        self.assertEqual(entry.amount, 75)
+        self.book_month()
+        self.assertEqual(entry.accrual_move_id.line_ids.filtered(lambda item: item.account_id == self.expense).debit, 75)
+
+    def test_refund_preserves_original_invoice_discount_policy_after_rule_change(self):
+        self.rule.action_add_standard_discount_bands()
+        invoice = self.invoice(price=1000, discount=15)
+        invoice.action_post()
+        self.rule.discount_band_ids.filtered(lambda band: band.discount_from == 10.01).adjustment_percent = -50
+        refund = invoice._reverse_moves([{'date': '2026-11-03', 'invoice_date': '2026-11-03'}])
+        refund.invoice_line_ids.quantity = .25
+        refund.action_post()
+        entry = self.entries(refund)
+        self.assertEqual(entry.commission_invoice_discount, 15)
+        self.assertEqual(entry.commission_adjustment_percent, -25)
+        self.assertAlmostEqual(entry.commission_base_amount, -21.25, places=2)
+        self.assertAlmostEqual(entry.commission_discount_amount, 5.31, places=2)
+        self.assertAlmostEqual(entry.amount, -15.94, places=2)
+
+    def test_discount_policy_rejects_overlapping_category_ranges(self):
+        self.rule.action_add_standard_discount_bands()
+        band = self.rule.discount_band_ids.filtered(lambda item: item.discount_from == 10.01)
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            band.discount_from = 10
+
     def test_video_dashboard_own_rules_estimate_and_eligibility_access(self):
         data = self.env['sales.commission.entry'].with_user(self.alice).dashboard('2026-11-01')
         self.assertIn(self.rule.id, [r['id'] for r in data['own_rules']])

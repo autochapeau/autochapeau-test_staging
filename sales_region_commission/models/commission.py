@@ -391,10 +391,7 @@ class Invoice(models.Model):
                         vals.update(rate=rate or 0, rule_id=rule.id, status='review' if note else 'earned', note=note,
                                     achievement_percent=achievement, personal_target=personal_target)
                 vals = move._commission_snapshot_values(line, vals)
-                vals['amount'] = move.company_id.currency_id.round(vals['base'] * vals['rate'] / 100)
-                if vals.get('origin_id'):
-                    original_amount = origin.invoice_line_id.amount_currency
-                    vals['amount'] = move.company_id.currency_id.round(origin.amount * line.amount_currency / original_amount) if original_amount else 0
+                vals.update(move._commission_snapshot_amounts(line, vals))
                 Entry.create(vals)
 
     def _commission_snapshot_values(self, line, values):

@@ -1,0 +1,73 @@
+<odoo>
+    <record id="discount_band_company_rule" model="ir.rule">
+        <field name="name">Discount policy company isolation</field>
+        <field name="model_id" ref="model_sales_commission_discount_band"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="rule_discount_policy_form" model="ir.ui.view">
+        <field name="name">sales.commission.rule.discount.policy</field>
+        <field name="model">sales.commission.rule</field>
+        <field name="inherit_id" ref="rule_management_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='tier_ids'][tree]" position="after">
+                <group name="discount_policy" string="Discount Policy"
+                       groups="sales_region_commission.group_admin" invisible="commission_basis != 'invoice'">
+                    <button name="action_add_standard_discount_bands" type="object" string="Add standard discount bands"
+                            class="btn-secondary" invisible="discount_band_ids"/>
+                    <div colspan="2" class="text-muted">
+                        Each category uses the total untaxed discount percentage on the invoice.
+                        Enter a negative percentage to reduce the base commission, or 0 to pay 100%.
+                        Gaps between configured bands pay the base commission.
+                    </div>
+                    <field name="discount_band_ids" nolabel="1" colspan="2" readonly="not apply_discount_adjustment">
+                        <tree editable="bottom">
+                            <field name="kind"/>
+                            <field name="category_id" readonly="kind != 'product'" required="kind == 'product'"/>
+                            <field name="service_category_id" readonly="kind != 'service'" required="kind == 'service'"/>
+                            <field name="discount_from"/>
+                            <field name="discount_to"/>
+                            <field name="adjustment_percent"/>
+                            <field name="payable_percent" readonly="1"/>
+                        </tree>
+                    </field>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="entry_discount_policy_form" model="ir.ui.view">
+        <field name="name">sales.commission.entry.discount.policy</field>
+        <field name="model">sales.commission.entry</field>
+        <field name="inherit_id" ref="entry_review_form"/>
+        <field name="arch" type="xml">
+            <field name="amount" position="before">
+                <field name="commission_invoice_discount_used" invisible="1"/>
+                <field name="commission_invoice_discount" invisible="not commission_invoice_discount_used"/>
+                <field name="commission_base_amount" invisible="entry_kind != 'sale'"/>
+                <field name="commission_adjustment_percent" invisible="entry_kind != 'sale'"/>
+                <field name="commission_discount_amount" invisible="entry_kind != 'sale'"/>
+            </field>
+            <field name="amount" position="attributes">
+                <attribute name="string">Net Commission</attribute>
+            </field>
+        </field>
+    </record>
+
+    <record id="entry_discount_policy_tree" model="ir.ui.view">
+        <field name="name">sales.commission.entry.discount.policy.tree</field>
+        <field name="model">sales.commission.entry</field>
+        <field name="inherit_id" ref="entry_tree"/>
+        <field name="arch" type="xml">
+            <field name="amount" position="before">
+                <field name="commission_invoice_discount" optional="hide"/>
+                <field name="commission_base_amount" optional="hide" sum="Base Commission"/>
+                <field name="commission_discount_amount" optional="hide" sum="Discount Adjustment"/>
+            </field>
+            <field name="amount" position="attributes">
+                <attribute name="string">Net Commission</attribute>
+                <attribute name="sum">Net Commission</attribute>
+            </field>
+        </field>
+    </record>
+</odoo>

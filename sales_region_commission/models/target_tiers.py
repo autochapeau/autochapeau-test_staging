@@ -216,7 +216,7 @@ class Rule(models.Model):
         return super().write(vals)
 
     apply_discount_adjustment = fields.Boolean(string="Apply Customer Discount Adjustment",
-        help="0% discount increases commission by 20%; discounts up to 20% leave it unchanged; discounts above 20% reduce it by 25%. Negative discounts require review.")
+        help="Apply the configured category bands using the invoice discount. With no configured bands, existing rules use their line-discount adjustment.")
     personal_target = fields.Monetary(string="Selected Period Target Total", compute="_compute_personal_target", currency_field="currency_id",
         help="Full individual target shares overlapping Date From / Date To, without proration. If Date To is empty, show targets covering Date From. Each invoice still uses its own target period.")
     currency_id = fields.Many2one(related="company_id.currency_id")
@@ -292,16 +292,8 @@ class Rule(models.Model):
                 and tier.achievement_from <= achievement
                 and (not tier.achievement_to or achievement <= tier.achievement_to))
             rate = (tiers.rate if len(tiers) == 1 else 0) * self._target_bonus_multiplier(achievement)
-        if self.apply_discount_adjustment:
-            discount = float_round(line.discount, precision_digits=2)
-            if discount == 0:
-                rate *= 1.2
-            elif 0 < discount <= 20:
-                pass
-            elif discount > 20:
-                rate *= .75
-            else:
-                return False, achievement, personal_target, _("Customer discount is outside the configured adjustment bands; review the commission.")
+        if self.apply_discount_adjustment and float_round(line.discount, precision_digits=2) < 0:
+            return False, achievement, personal_target, _("Negative customer discounts require commission review.")
         return rate, achievement, personal_target, False
 
 

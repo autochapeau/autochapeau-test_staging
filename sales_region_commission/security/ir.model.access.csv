@@ -14,3 +14,4 @@ access_tier_admin,Manage achievement tiers,model_sales_commission_tier,group_adm
 access_management_tier_user,Own management tiers,model_sales_commission_management_tier,group_user,1,0,0,0
 access_management_tier_admin,Manage management tiers,model_sales_commission_management_tier,group_admin,1,1,1,1
 access_monthly_commission_booking_admin,Book monthly commissions,model_sales_commission_monthly_booking,group_admin,1,1,1,1
+access_discount_band_admin,Manage commission discount bands,model_sales_commission_discount_band,group_admin,1,1,1,1
