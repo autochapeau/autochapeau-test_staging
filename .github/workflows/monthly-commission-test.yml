@@ -1,4 +1,4 @@
-name: Inspect TEST storage for commission release
+name: Upgrade monthly commissions and discount approvals on TEST
 
 on:
   push:
@@ -9,11 +9,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  storage:
+  release:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 55
     steps:
-      - name: Report available TEST volumes and backup sizes
+      - name: Back up TEST, upgrade commission addons and verify
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -25,31 +25,109 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          echo TEST_HOST_STORAGE
-          df -h -x tmpfs -x devtmpfs -x overlay -x squashfs
+          cd /home/admin/custom_addons
+          git diff --cached --quiet
+          git diff --quiet -- sales_region_commission sale_discount_limit ':(exclude)**/__pycache__/**' ':(exclude)**/*.pyc'
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          test "$(git rev-parse FETCH_HEAD)" = 440215979b3478f796701c4d5c8338931bf0ecb8
+          git merge --ff-only FETCH_HEAD
+          retain_test_backups() {
+            local active
+            active=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
+            test -n "$active"
+            sudo docker exec -i "$active" python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          import re
+          import shutil
+          import subprocess
+
+          from odoo.tools import config, find_pg_tool
+
+          database = 'autochapeau_prod_test'
+          config.parse_config([])
+          data = Path(config['data_dir']).resolve(strict=True)
+          root = data / 'production-release-backups'
+          assert root.is_dir() and not root.is_symlink() and root.resolve() == root, root
+          backups = []
+          for path in sorted(root.iterdir()):
+              if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z', path.name) or path.is_symlink() or not path.is_dir():
+                  continue
+              if path.resolve(strict=True) != path or path.parent != root:
+                  continue
+              catalog, dump = path / 'backup.json', path / 'database.dump'
+              if any(item.is_symlink() or not item.is_file() for item in (catalog, dump)):
+                  continue
+              metadata = json.loads(catalog.read_text(encoding='utf-8'))
+              if metadata.get('database') == database and dump.stat().st_size == metadata.get('database_bytes', 0) > 0:
+                  backups.append((path, dump, metadata))
+          assert len(backups) >= 2, 'Fewer than two complete TEST backups'
+          keep = backups[-2:]
+          for path, dump, metadata in keep:
+              subprocess.run([find_pg_tool('pg_restore'), '--list', str(dump)], check=True, stdout=subprocess.DEVNULL)
+              if metadata.get('filestore_present'):
+                  assert (path / 'filestore').is_dir() or (path / 'filestore.tar.gz').is_file(), path.name
+          before = shutil.disk_usage(data).free
+          checkpoint = data / 'production-release-checkpoint.json'
+          older = [path for path, _, _ in backups[:-2]]
+          if checkpoint.is_file():
+              current = json.loads(checkpoint.read_text(encoding='utf-8'))
+              assert current.get('database') == database, 'Backup checkpoint belongs to another database'
+              assert Path(current['directory']).resolve() not in older, 'Active backup checkpoint would be removed'
+          for path in older:
+              assert path.resolve(strict=True) == path and path.parent == root and not path.is_symlink()
+              shutil.rmtree(path)
+              print('TEST_OLD_BACKUP_REMOVED=' + path.name, flush=True)
+          after = shutil.disk_usage(data).free
+          print('TEST_BACKUPS_RETAINED=' + ','.join(path.name for path, _, _ in keep), flush=True)
+          print(f'TEST_BACKUP_DISK_FREE_MIB={after // 1024**2} reclaimed_mib={(after-before) // 1024**2}', flush=True)
+          assert after >= 512 * 1024**2, 'Insufficient space for TEST release backup'
+          PYTHON
+          }
+          retain_test_backups
+          sudo -n python3 .github/scripts/odoo_maintenance.py \
+            --service autochapeau_staging_odoo_odoo --database autochapeau_prod_test \
+            --modules sale_discount_limit,sales_region_commission --release-check \
+            --state-file "$(pwd)/$(git rev-parse --git-path monthly-commission-maintenance.json)"
           container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format '{{.ID}}' | head -1)
           test -n "$container"
-          sudo docker exec -i "$container" python3 - <<'PY'
-          from pathlib import Path
-          import shutil
-          import odoo
-          from odoo.tools import config
-          config.parse_config([])
-          root = Path(config['data_dir'])
-          space = shutil.disk_usage(root)
-          print('TEST_DATA_FREE_MIB', space.free // 1024**2)
-          print('TEST_DATA_TOTAL_MIB', space.total // 1024**2)
-          for folder in sorted((root / 'production-release-backups').glob('*'))[-10:]:
-              dump = folder / 'database.dump'
-              if dump.exists():
-                  print('TEST_PREVIOUS_BACKUP', folder.name, dump.stat().st_size // 1024**2, 'MiB',
-                        'catalog' if (folder / 'backup.json').exists() else 'partial')
-          with odoo.sql_db.db_connect('autochapeau_prod_test').cursor() as cr:
-              cr.execute("SELECT pg_database_size(current_database()) / (1024 * 1024), "
-                         "(SELECT latest_version FROM ir_module_module WHERE name='sales_region_commission'), "
-                         "(SELECT latest_version FROM ir_module_module WHERE name='sale_discount_limit')")
-              print('TEST_DB_SIZE_AND_VERSIONS', *cr.fetchone())
-          PY
+          healthy=false
+          for attempt in $(seq 1 30); do
+            if sudo docker exec "$container" python3 -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8069/web/health', timeout=10).status == 200"; then
+              healthy=true
+              break
+            fi
+            sleep 3
+          done
+          test "$healthy" = true
+          sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 <<'SMOKE'
+          import json
+          assert env.cr.dbname == 'autochapeau_prod_test'
+          versions = {}
+          for name, version in (
+              ('sales_region_commission', '17.0.11.0.0'), ('sale_discount_limit', '17.0.1.3.0'),
+          ):
+              module = env['ir.module.module'].search([('name', '=', name)], limit=1)
+              assert module.state == 'installed' and module.latest_version == version, (name, module.state, module.latest_version)
+              versions[name] = module.latest_version
+          for model, fields in (
+              ('res.company', ['agency_commission_journal_id', 'agency_commission_debit_account_id', 'agency_commission_credit_account_id']),
+              ('sales.commission.rule', ['discount_band_ids']),
+              ('sales.commission.entry', ['commission_base_amount', 'commission_discount_amount', 'fixed_month']),
+              ('sales.commission.target', ['discount_target_increase']),
+              ('sales.commission.target.member', ['fixed_monthly_commission']),
+              ('sales.commission.discount.review', ['full_amount', 'excess_amount', 'applied_amount']),
+              ('sale.discount.limit', ['max_discount_percent']),
+          ):
+              env[model].search([], limit=1).read(fields)
+          for xmlid in (
+              'action_monthly_commission_booking', 'action_salesperson_discount_limits', 'action_discount_review',
+          ):
+              assert env.ref('sales_region_commission.' + xmlid).exists(), xmlid
+          env.cr.rollback()
+          print('TEST_MONTHLY_COMMISSION_RELEASE=' + json.dumps(versions, sort_keys=True))
+          SMOKE
+          retain_test_backups
           REMOTE
