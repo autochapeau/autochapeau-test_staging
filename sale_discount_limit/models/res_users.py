@@ -4,6 +4,11 @@ from odoo import api, fields, models
 class ResUsers(models.Model):
     _inherit = "res.users"
 
+    sale_discount_limit_ids = fields.Many2many(
+        "sale.discount.limit", "sale_discount_limit_user_rel", "user_id", "limit_id",
+        context={"active_test": False},
+    )
+
     sale_max_discount_percent = fields.Float(
         string="Max Sale Discount (%)",
         compute="_compute_sale_max_discount_percent",
@@ -12,7 +17,6 @@ class ResUsers(models.Model):
 
     @api.depends_context("company")
     def _compute_sale_max_discount_percent(self):
-        Limit = self.env["sale.discount.limit"].sudo()
         for user in self:
             user.sale_max_discount_percent = user._get_max_sale_discount_percent()
 

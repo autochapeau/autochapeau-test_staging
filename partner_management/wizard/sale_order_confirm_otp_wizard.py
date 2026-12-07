@@ -89,7 +89,9 @@ class SaleOrderConfirmOtpWizard(models.TransientModel):
             "mobile_verified": True,
             "active": True,
         })
-        order.with_context(skip_confirm_otp_wizard=True).action_confirm()
+        result = order.with_context(skip_confirm_otp_wizard=True).action_confirm()
+        if isinstance(result, dict) and order.state in ("draft", "sent"):
+            return result
         return {
             "type": "ir.actions.act_window",
             "res_model": "sale.order",

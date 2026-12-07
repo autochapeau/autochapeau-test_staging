@@ -117,13 +117,22 @@ signed discount adjustment, and net commission. Refunds use the original posted
 snapshot. Existing enabled rules with no bands use their prior line-based
 adjustment until configured.
 
-## Approved excess discounts and targets
+## Discount limits and target adjustments
 
-An approved discount above the salesperson's permitted limit adds a monetary amount to the individual target. Each eligible product/service line uses its value before discount and tax multiplied by the excess percentage. For a permitted 10% discount, an approved 25% discount on a pre-discount, untaxed value of SAR 10,000 adds SAR 1,500. Fixed discount lines are allocated across the eligible lines in proportion to their pre-discount untaxed values.
+Set **Salesperson discount limits** in Commission Studio Configuration.
+When a quotation exceeds the applicable limit, Confirm creates a review
+activity for the sales team leader. The leader can then confirm the order.
+A qualifying order appears in **Workspace → Excess discounts**. A Commission
+Administrator can apply the full discount or only the amount above the
+saved limit. For example, a 25% discount on an untaxed 10,000 order with a 20%
+allowance adds 2,500 with the full option or 500 with the excess option.
 
-The salesperson's permitted percentage is saved when the discount is approved. New approved, confirmed orders contribute once to the period containing their confirmation date. Multiple orders add their monetary increases together. Cancellation removes the contribution and reconfirmation restores it without duplication. Amounts use company currency at the order date. Existing approvals without a saved permitted percentage contribute zero because their historical allowance cannot be inferred safely.
-
-The dashboard shows the base target, the extra amount, the adjusted target and the contributing orders. Individual target shares and achievement tiers use the adjusted target. Original target allocations and posted commission snapshots retain their saved values.
+A decision contributes once to the salesperson's target and the team total
+for the order's confirmation period. The target displays the original amount,
+the increase, and the adjusted total. The increase drops out when the order
+is cancelled. Fixed discount lines are allocated in proportion to eligible
+untaxed line values. The salesperson's allowance is captured at approval.
+Previously applied legacy increases retain the excess-only choice.
 
 ## Automatic over-target bonus (17.0.6.5.0)
 

@@ -5,9 +5,12 @@ from .test_commission import TestCommissionStudio
 
 
 class TestDiscountTarget(TestCommissionStudio):
+    _isolate_commission_company = True
+
     def setUp(self):
         super().setUp()
         self.admin.write({"groups_id": [Command.link(self.env.ref("sales_team.group_sale_manager").id)]})
+        self.branch.user_id = self.admin
         self.env["sale.discount.limit"].create({
             "name": "QA salesperson allowance", "user_ids": [Command.set(self.alice.ids)],
             "max_discount_percent": 10, "company_id": self.env.company.id,
@@ -21,14 +24,27 @@ class TestDiscountTarget(TestCommissionStudio):
             "member_target_ids": [Command.create({"user_id": self.alice.id, "amount": 10000})],
         })
 
-    def approved_order(self, price=10000, discount=25, confirm=True):
+    def review(self, order):
+        self.env.flush_all()
+        return self.env["sales.commission.discount.review"].with_user(self.admin).search([("order_id", "=", order.id)])
+
+    def confirm_and_review(self, order, mode="excess"):
+        order.with_user(self.admin).action_confirm()
+        order.date_order = "2026-11-05 09:00:00"
+        review = self.review(order)
+        if mode == "excess":
+            review.action_add_excess_discount()
+        elif mode == "full":
+            review.action_add_full_discount()
+        return order
+
+    def approved_order(self, price=10000, discount=25, confirm=True, mode="excess"):
         move = self.invoice(price=price, discount=discount)
         order = move.invoice_line_ids.sale_line_ids.order_id
         order.order_line.discount = discount
         order.with_user(self.admin).action_approve_discount()
         if confirm:
-            order.action_confirm()
-            order.date_order = "2026-11-05 09:00:00"
+            self.confirm_and_review(order, mode)
         return order
 
     def test_excess_discount_adds_money_to_target_and_dashboard(self):
@@ -47,9 +63,9 @@ class TestDiscountTarget(TestCommissionStudio):
     def test_unapproved_or_draft_orders_do_not_increase_target(self):
         order = self.approved_order(confirm=False)
         self.assertEqual(order.commission_discount_target_amount, 0)
-        with self.assertRaises(UserError), self.env.cr.savepoint():
-            order.order_line.discount = 30
-            order.action_confirm()
+        order.order_line.discount = 30
+        order.with_user(self.alice).action_confirm()
+        self.assertEqual(order.state, "draft")
         self.assertEqual(self.target.member_target_ids.effective_amount, 10000)
 
     def test_multiple_orders_cancel_and_restore_without_duplicates(self):
@@ -81,8 +97,7 @@ class TestDiscountTarget(TestCommissionStudio):
         tax = self.tax_sale_a.copy({"price_include": True, "amount": 15})
         order.order_line.write({"price_unit": 11500, "tax_id": [Command.set(tax.ids)]})
         order.with_user(self.admin).action_approve_discount()
-        order.action_confirm()
-        order.date_order = "2026-11-05 09:00:00"
+        self.confirm_and_review(order)
         self.assertEqual(order.commission_discount_target_amount, 1500)
 
     def test_target_period_team_and_salesperson_scope(self):
@@ -116,7 +131,7 @@ class TestDiscountTarget(TestCommissionStudio):
             "tax_id": [Command.clear()],
         })
         order.with_user(self.admin).action_approve_discount()
-        order.action_confirm()
+        self.confirm_and_review(order)
         self.assertEqual(order.commission_discount_target_amount, 2000)
 
     def test_fixed_discount_line_uses_same_allowance(self):
@@ -128,7 +143,7 @@ class TestDiscountTarget(TestCommissionStudio):
             "tax_id": [Command.clear()],
         })
         order.with_user(self.admin).action_approve_discount()
-        order.action_confirm()
+        self.confirm_and_review(order)
         self.assertEqual(order.commission_discount_target_amount, 1500)
 
     def test_old_approval_without_saved_allowance_is_not_guessed(self):
@@ -144,3 +159,67 @@ class TestDiscountTarget(TestCommissionStudio):
         })
         self.assertEqual(share.discount_target_increase, 0)
         self.assertEqual(share.effective_amount, 100)
+
+    def test_salesperson_request_creates_one_activity_and_only_team_leader_confirms(self):
+        invoice = self.invoice(price=10000)
+        order = invoice.invoice_line_ids.sale_line_ids.order_id
+        order.order_line.discount = 25
+        self.branch.user_id = self.manager
+        request = order.with_user(self.alice).action_confirm()
+        self.assertEqual(request["tag"], "display_notification")
+        self.assertEqual(order.state, "draft")
+        order.with_user(self.alice).action_confirm()
+        order.with_user(1).action_confirm()
+        activity = order.sudo().activity_search(["sale_discount_limit.activity_discount_approval"])
+        self.assertEqual(len(activity), 1)
+        self.assertEqual(activity.user_id, self.manager)
+        with self.assertRaises(AccessError):
+            order.with_user(self.admin).action_approve_discount()
+        with self.assertRaises(AccessError):
+            order.with_user(self.alice).write({"discount_approved": True})
+        for context in ({"default_discount_approved": True}, {"default_commission_discount_target_mode": "full"}):
+            with self.assertRaises(AccessError):
+                self.env["sale.order"].with_user(self.alice).with_context(**context).create({})
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            order.with_user(self.alice).write({"state": "sale"})
+        order.with_user(self.manager).action_confirm()
+        self.assertEqual(order.state, "sale")
+        self.assertEqual(order.discount_approved_by_id, self.manager)
+        self.assertFalse(order.sudo().activity_search(["sale_discount_limit.activity_discount_approval"]))
+        self.assertEqual(order.commission_discount_target_amount, 0)
+
+    def test_review_posts_full_or_excess_to_member_and_team_once(self):
+        self.env["sale.discount.limit"].search([("user_ids", "in", self.alice.ids)]).max_discount_percent = 20
+        first = self.approved_order(mode=False)
+        self.assertEqual(first.commission_discount_limit, 20)
+        self.assertEqual(self.target.effective_amount, 10000)
+        review = self.review(first)
+        self.assertEqual(review.full_amount, 2500)
+        self.assertEqual(review.excess_amount, 500)
+        with self.assertRaises(AccessError):
+            review.with_user(self.alice).action_add_full_discount()
+        review.action_add_full_discount()
+        review.action_add_full_discount()
+        with self.assertRaises(UserError):
+            review.action_add_excess_discount()
+        self.assertEqual(first.commission_discount_reviewed_by, self.admin)
+        self.assertEqual(self.target.member_target_ids.effective_amount, 12500)
+        self.assertEqual(self.target.effective_amount, 12500)
+        second = self.approved_order(mode="excess")
+        self.assertEqual(second.commission_discount_target_amount, 500)
+        self.assertEqual(self.target.effective_amount, 13000)
+        first.action_unlock()
+        first.with_context(disable_cancel_warning=True).action_cancel()
+        self.assertEqual(self.target.effective_amount, 10500)
+
+    def test_limit_change_updates_an_existing_draft(self):
+        invoice = self.invoice(price=10000)
+        order = invoice.invoice_line_ids.sale_line_ids.order_id
+        order.order_line.discount = 20
+        self.assertTrue(order.discount_approval_required)
+        rule = self.env["sale.discount.limit"].search([("user_ids", "in", self.alice.ids)])
+        rule.max_discount_percent = 20
+        self.assertFalse(order.discount_approval_required)
+        order.with_user(self.alice).action_confirm()
+        self.assertEqual(order.state, "sale")
+        self.assertFalse(order.discount_approved)

@@ -267,7 +267,7 @@ class SaleOrder(models.Model):
     def action_confirm(self):
         result = super().action_confirm()
         self.filtered(
-            lambda order: order._is_extern_upsell_order()
+            lambda order: order.state in ("sale", "done") and order._is_extern_upsell_order()
         )._sync_extern_upsell_to_visit()
         return result
 

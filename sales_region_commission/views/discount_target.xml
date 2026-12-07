@@ -9,6 +9,7 @@
                     <field name="commission_company_currency_id" invisible="1"/>
                     <field name="commission_discount_limit_saved" invisible="1"/>
                     <field name="commission_discount_limit" readonly="1" invisible="not commission_discount_limit_saved"/>
+                    <field name="commission_discount_target_mode" readonly="1"/>
                     <field name="commission_discount_target_amount" readonly="1"/>
                     <div class="text-warning" invisible="not discount_approved or commission_discount_limit_saved">
                         Historical approval: the salesperson's discount allowance requires verification.

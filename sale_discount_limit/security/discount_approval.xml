@@ -1,0 +1,28 @@
+<odoo>
+    <record id="activity_discount_approval" model="mail.activity.type">
+        <field name="name">Approve Sales Discount</field>
+        <field name="res_model">sale.order</field>
+        <field name="summary">Review sales discount</field>
+    </record>
+    <record id="discount_limit_company_rule" model="ir.rule">
+        <field name="name">Discount limit company scope</field>
+        <field name="model_id" ref="model_sale_discount_limit"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="sale_order_discount_team_leader" model="ir.rule">
+        <field name="name">Sales team leader quotations</field>
+        <field name="model_id" ref="sale.model_sale_order"/>
+        <field name="groups" eval="[(4, ref('sales_team.group_sale_salesman'))]"/>
+        <field name="domain_force">[('team_id.user_id', '=', user.id), '|', ('discount_approval_required', '=', True), ('discount_approved', '=', True)]</field>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="sale_order_line_discount_team_leader" model="ir.rule">
+        <field name="name">Sales team leader quotation lines</field>
+        <field name="model_id" ref="sale.model_sale_order_line"/>
+        <field name="groups" eval="[(4, ref('sales_team.group_sale_salesman'))]"/>
+        <field name="domain_force">[('order_id.team_id.user_id', '=', user.id), '|', ('order_id.discount_approval_required', '=', True), ('order_id.discount_approved', '=', True)]</field>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+</odoo>

@@ -207,7 +207,10 @@ class PortalPayment(http.Controller):
             if loyalty_type != "autochapeau":
                 sale_order.coupon_point_ids.sudo().unlink()
             sale_order.with_user(SUPERUSER_ID).action_confirm()
-            return make_json_response(200, {"message": "success"})
+            result = {"message": "success"}
+            if sale_order.state in ("draft", "sent"):
+                result["order_confirmation_pending"] = True
+            return make_json_response(200, result)
         except Exception as e:
             request.env.cr.rollback()
             return make_json_response(422, {"message": str(e)})

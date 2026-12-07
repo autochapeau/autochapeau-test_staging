@@ -1,0 +1,114 @@
+<odoo>
+    <record id="discount_review_company" model="ir.rule">
+        <field name="name">Discount review company scope</field>
+        <field name="model_id" ref="model_sales_commission_discount_review"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="salesperson_discount_limit_tree" model="ir.ui.view">
+        <field name="name">Commission Studio salesperson discount limits</field>
+        <field name="model">sale.discount.limit</field>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <tree editable="bottom">
+                <field name="user_ids" string="Salespeople" widget="many2many_tags" options="{'no_create': True}"/>
+                <field name="max_discount_percent" string="Maximum Discount %"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </tree>
+        </field>
+    </record>
+    <record id="action_salesperson_discount_limits" model="ir.actions.act_window">
+        <field name="name">Salesperson Discount Limits</field>
+        <field name="res_model">sale.discount.limit</field>
+        <field name="view_mode">tree,form</field>
+        <field name="view_id" ref="salesperson_discount_limit_tree"/>
+    </record>
+    <menuitem id="menu_salesperson_discount_limits" name="Salesperson discount limits" parent="menu_root"
+              action="action_salesperson_discount_limits" sequence="9"
+              groups="group_admin,sales_team.group_sale_manager"/>
+
+    <record id="view_discount_review_tree" model="ir.ui.view">
+        <field name="name">Excess discounts list</field>
+        <field name="model">sales.commission.discount.review</field>
+        <field name="arch" type="xml">
+            <tree create="0" edit="0" delete="0">
+                <field name="order_id"/><field name="date_order"/><field name="user_id"/><field name="team_id"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="currency_id" column_invisible="True"/>
+                <field name="allowed_discount"/><field name="approved_discount"/>
+                <field name="full_amount"/><field name="excess_amount"/><field name="applied_amount"/>
+                <field name="mode"/><field name="order_state" optional="hide"/>
+            </tree>
+        </field>
+    </record>
+    <record id="view_discount_review_form" model="ir.ui.view">
+        <field name="name">Excess discount decision</field>
+        <field name="model">sales.commission.discount.review</field>
+        <field name="arch" type="xml">
+            <form create="0" edit="0" delete="0">
+                <header>
+                    <button name="action_add_full_discount" type="object" string="Add Full Discount"
+                            class="oe_highlight" invisible="mode or order_state == 'cancel' or not full_amount"
+                            confirm="Add the full discount amount to the salesperson's target and the team total?"/>
+                    <button name="action_add_excess_discount" type="object" string="Add Excess Only"
+                            class="btn-secondary" invisible="mode or order_state == 'cancel' or not excess_amount"
+                            confirm="Add only the amount above the limit to the salesperson's target and the team total?"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group><field name="order_id"/><field name="date_order"/><field name="user_id"/>
+                            <field name="team_id"/><field name="company_id"/><field name="order_state"/><field name="approved_by"/></group>
+                        <group><field name="currency_id" invisible="1"/>
+                            <field name="allowed_discount"/><field name="approved_discount"/>
+                            <field name="full_amount"/><field name="excess_amount"/>
+                            <field name="mode"/><field name="applied_amount"/>
+                            <field name="reviewed_by" invisible="not reviewed_by"/>
+                            <field name="reviewed_at" invisible="not reviewed_at"/></group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="view_discount_review_search" model="ir.ui.view">
+        <field name="name">Excess discounts search</field>
+        <field name="model">sales.commission.discount.review</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="order_id"/><field name="user_id"/><field name="team_id"/>
+                <filter name="pending" string="Pending Review" domain="[('mode', '=', False), ('order_state', '!=', 'cancel')]"/>
+                <filter name="applied" string="Applied" domain="[('mode', '!=', False)]"/>
+            </search>
+        </field>
+    </record>
+    <record id="action_discount_review" model="ir.actions.act_window">
+        <field name="name">Excess Discounts</field>
+        <field name="res_model">sales.commission.discount.review</field>
+        <field name="view_mode">tree,form</field>
+        <field name="context">{'search_default_pending': 1}</field>
+    </record>
+    <menuitem id="menu_discount_review" name="Excess discounts" parent="menu_root"
+              action="action_discount_review" sequence="4" groups="group_admin"/>
+
+    <record id="target_form_discount_total" model="ir.ui.view">
+        <field name="name">Team target including discount increases</field>
+        <field name="model">sales.commission.target</field>
+        <field name="inherit_id" ref="target_form_periods"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group/field[@name='amount']" position="after">
+                <field name="discount_target_increase"/>
+                <field name="effective_amount"/>
+            </xpath>
+        </field>
+    </record>
+    <record id="target_tree_discount_total" model="ir.ui.view">
+        <field name="name">Team target totals in list</field>
+        <field name="model">sales.commission.target</field>
+        <field name="inherit_id" ref="target_tree_periods"/>
+        <field name="arch" type="xml">
+            <field name="amount" position="after">
+                <field name="discount_target_increase" optional="hide"/>
+                <field name="effective_amount" optional="show"/>
+            </field>
+        </field>
+    </record>
+</odoo>

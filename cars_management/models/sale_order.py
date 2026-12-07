@@ -119,9 +119,9 @@ class SaleOrder(models.Model):
 
     def action_confirm(self):
         result = super().action_confirm()
-        for order in self:
+        for order in self.filtered(lambda record: record.state in ("sale", "done")):
             for line in order.order_line:
-                product = line.product_id
+                product = line.product_id.sudo()
                 product.total_sales_count = float_round(
                     product.sales_count + product.old_sales_count + line.product_uom_qty,
                     precision_rounding=product.uom_id.rounding,

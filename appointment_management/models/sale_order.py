@@ -15,6 +15,8 @@ class SaleOrder(models.Model):
         """Generate the related appointment."""
         # First call super to generate the sale order name
         result = super().action_confirm()
+        if not self.filtered(lambda order: order.state in ("sale", "done")):
+            return result
 
         # Re-use an appointment already linked to order via sale_order_id
         # to avoid creating a duplicate.
