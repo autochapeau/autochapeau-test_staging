@@ -1,0 +1,45 @@
+name: Verify Autoflex stock on TEST
+
+on:
+  push:
+    branches:
+      - codex/autoflex-test-verify
+
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the deployed TEST database and run rollback-only scenarios
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" '
+            set -eu
+            container=$(sudo docker ps --filter name=autochapeau_staging_odoo_odoo --format "{{.ID}}" | head -1)
+            test -n "$container"
+            script=$(mktemp)
+            trap "rm -f \"$script\"" EXIT
+            cat > "$script"
+            for attempt in 1 2 3; do
+              if sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test \
+                --no-http --max-cron-threads=0 < "$script"; then
+                exit 0
+              fi
+              if [ "$attempt" -lt 3 ]; then sleep 10; fi
+            done
+            exit 1
+          ' < .github/verification/autoflex_test_smoke.py
