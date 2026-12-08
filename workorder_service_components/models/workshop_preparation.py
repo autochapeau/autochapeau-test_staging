@@ -104,9 +104,7 @@ class WorkOrder(models.Model):
         self.check_access_rule("write")
 
     def _create_delivery_picking(self):
-        if self.material_preparation_enabled and not self.product_ids.filtered(
-            lambda line: line.product_id and not line.source_task_id and line.quantity > 0
-        ):
+        if self.material_preparation_enabled and not self._get_manual_delivery_lines():
             return self.env["stock.picking"]
         return super()._create_delivery_picking()
 
@@ -482,6 +480,7 @@ class WorkshopPreparationLine(models.Model):
             recalculate_film = False
         self.preview_uom_id = uom
         preview_values = {"workorder_id": line.workorder_id.id, "product_id": product.id,
+                          "source_task_id": line.source_task_id.id, "service_id": line.service_id.id,
                           "used_uom_id": uom.id, "quantity": self.quantity, "lot_id": self.lot_id.id,
                           "actual_length_in": self.actual_length_in, "actual_width_in": self.actual_width_in,
                           "usage_mode": self.usage_mode, "film_width_in": product.film_width_in}

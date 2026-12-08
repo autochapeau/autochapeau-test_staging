@@ -266,8 +266,8 @@ msgstr "اختر خامة بديلة من الأصناف المخزنية."
 
 #. module: workorder_service_components
 #: model:ir.model.fields,field_description:workorder_service_components.field_car_workorder_product__branch_available_qty
-msgid "Available in Branch"
-msgstr "المتاح في مخزن الفرع"
+msgid "Available in Material Warehouse"
+msgstr "المتاح في مخزن الخامات"
 
 #. module: workorder_service_components
 #: model:ir.model.fields,field_description:workorder_service_components.field_car_workorder_product__availability_warehouse_id
@@ -281,8 +281,18 @@ msgstr "تنبيه المخزون"
 
 #. module: workorder_service_components
 #: code:addons/workorder_service_components/models/material_availability.py:0
-msgid "Insufficient Branch Stock"
-msgstr "الكمية المتاحة في مخزن الفرع غير كافية"
+msgid "Insufficient Material Stock"
+msgstr "الكمية المتاحة في مخزن الخامات غير كافية"
+
+#. module: workorder_service_components
+#: code:addons/workorder_service_components/models/regional_stock.py:0
+msgid "No regional Autoflex warehouse is mapped to %s."
+msgstr "لم يُربط %s بمستودع أوتو فليكس إقليمي."
+
+#. module: workorder_service_components
+#: code:addons/workorder_service_components/models/regional_stock.py:0
+msgid "The active Autoflex warehouse %s is missing for this company."
+msgstr "لا يوجد مستودع أوتو فليكس نشط بالرمز %s لهذه الشركة."
 
 #. module: workorder_service_components
 #: code:addons/workorder_service_components/models/material_availability.py:0

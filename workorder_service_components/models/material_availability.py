@@ -8,9 +8,9 @@ class WorkOrderProduct(models.Model):
     _inherit = "car.workorder.product"
 
     branch_available_qty = fields.Float(
-        string="Available in Branch", compute="_compute_branch_material_stock",
+        string="Available in Material Warehouse", compute="_compute_branch_material_stock",
         digits=(16, 4),
-        help="Unreserved stock in the branch warehouse and its stock sublocations, "
+        help="Unreserved stock in the material warehouse and its stock sublocations, "
              "in this line's unit. Selecting a lot/serial restricts availability to that lot. "
              "Reload the order to refresh stock changed by other operations.",
     )
@@ -23,31 +23,53 @@ class WorkOrderProduct(models.Model):
     @api.depends(
         "product_id", "quantity", "used_uom_id", "lot_id", "materials_issued", "material_move_id",
         "workorder_id.branch_id", "workorder_id.company_id", "workorder_id.state",
+        "workorder_id.sale_order_id.order_line.move_ids.state",
+        "workorder_id.appointment_id.sale_order_id.order_line.move_ids.state",
+        "service_id.workshop_id.code", "service_id.workshop_id.name",
+        "source_task_id.workshop_id.code", "source_task_id.workshop_id.name",
+        "source_task_id.product_id.workshop_id.code", "source_task_id.product_id.workshop_id.name",
         "workorder_id.product_ids.product_id", "workorder_id.product_ids.quantity",
         "workorder_id.product_ids.used_uom_id", "workorder_id.product_ids.lot_id",
         "workorder_id.product_ids.materials_issued", "workorder_id.product_ids.material_move_id",
+        "workorder_id.product_ids.service_id.workshop_id",
+        "workorder_id.product_ids.source_task_id.workshop_id",
     )
     @api.depends_context("company", "lang")
     def _compute_branch_material_stock(self):
         warehouses = {}
         stock = {}
+        regional_products = {}
+
+        def is_sold_accessory(line):
+            if line.source_task_id or line.service_id:
+                return False
+            order = line.workorder_id
+            if order not in regional_products:
+                regional_products[order] = order._get_regionally_delivered_sale_products()
+            return line.product_id in regional_products[order]
+
+        def get_warehouse(line):
+            order = line.workorder_id
+            service = line.source_task_id.product_id or line.service_id
+            workshop = line.source_task_id.workshop_id or service.workshop_id
+            key = (order.branch_id.id, (order.company_id or self.env.company).id, workshop.id)
+            if key not in warehouses:
+                try:
+                    warehouses[key] = (order._get_service_material_warehouse(service, workshop), False)
+                except UserError as error:
+                    warehouses[key] = (False, str(error))
+            return warehouses[key]
+
         for line in self:
             line.branch_available_qty = 0
             line.availability_warehouse_id = False
             line.material_stock_shortage = False
             line.material_stock_warning = False
             product, order = line.product_id, line.workorder_id
-            if not product or product.detailed_type != "product" or not order:
+            if not product or product.detailed_type != "product" or not order or is_sold_accessory(line):
                 continue
             company = order.company_id or self.env.company
-            warehouse_key = (order.branch_id.id, company.id)
-            if warehouse_key not in warehouses:
-                try:
-                    warehouses[warehouse_key] = (order._get_branch_warehouse(), False)
-                except UserError as error:
-                    # Older orders without branch configuration must remain readable.
-                    warehouses[warehouse_key] = (False, str(error))
-            warehouse, configuration_warning = warehouses[warehouse_key]
+            warehouse, configuration_warning = get_warehouse(line)
             if not warehouse:
                 line.material_stock_warning = configuration_warning
                 continue
@@ -79,6 +101,8 @@ class WorkOrderProduct(models.Model):
                 and item.product_id == product and item.quantity > 0
                 and not item.materials_issued and not item.material_move_id
                 and (not line.lot_id or item.lot_id == line.lot_id)
+                and not is_sold_accessory(item)
+                and get_warehouse(item)[0] == warehouse
             )
             required = uom._compute_quantity(line.quantity, product.uom_id, round=False)
             for other in others:
@@ -103,6 +127,6 @@ class WorkOrderProduct(models.Model):
         # Runs after the existing product onchange has selected the unit/quantity.
         if self.material_stock_shortage and not self.availability_warehouse_id.sudo().workshop_stock_warning_only:
             return {"warning": {
-                "title": _("Insufficient Branch Stock"),
+                "title": _("Insufficient Material Stock"),
                 "message": self.material_stock_warning,
             }}

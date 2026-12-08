@@ -2,6 +2,8 @@ from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools.float_utils import float_compare
 
+from .regional_stock import AUTOFLEX_WAREHOUSE_CODES
+
 _ISSUE_TOKEN = object()
 
 
@@ -219,20 +221,37 @@ class WorkOrder(models.Model):
         self._reset_manual_delivery_moves(picking)
         return picking
 
+    def _get_regionally_delivered_sale_products(self):
+        # Appointment copies of sold accessories stay visible on the work
+        # order. The sale's regional stock moves deliver those accessories.
+        sale = self._get_linked_sale_order()
+        return sale.order_line.filtered(
+            lambda line: line._is_autoflex_stock_line() and line.move_ids.filtered(
+                lambda move: move.state != "cancel"
+                and move.picking_type_id.warehouse_id.code in AUTOFLEX_WAREHOUSE_CODES.values()
+            )
+        ).product_id
+
+    def _get_manual_delivery_lines(self):
+        regional_products = self._get_regionally_delivered_sale_products()
+        return self.product_ids.filtered(lambda line:
+            not line.source_task_id and line.product_id and line.quantity > 0
+            and line.product_id not in regional_products
+        )
+
     def _reset_manual_delivery_moves(self, picking):
         picking.move_ids.unlink()
-        for line in self.product_ids.filtered(lambda item: not item.source_task_id):
-            if line.product_id and line.quantity > 0:
-                self.env["stock.move"].sudo().create({
-                    "name": line.product_id.display_name,
-                    "picking_id": picking.id,
-                    "company_id": picking.company_id.id,
-                    "product_id": line.product_id.id,
-                    "product_uom_qty": line.quantity,
-                    "product_uom": (line.used_uom_id or line.product_id.uom_id).id,
-                    "location_id": picking.location_id.id,
-                    "location_dest_id": picking.location_dest_id.id,
-                })
+        for line in self._get_manual_delivery_lines():
+            self.env["stock.move"].sudo().create({
+                "name": line.product_id.display_name,
+                "picking_id": picking.id,
+                "company_id": picking.company_id.id,
+                "product_id": line.product_id.id,
+                "product_uom_qty": line.quantity,
+                "product_uom": (line.used_uom_id or line.product_id.uom_id).id,
+                "location_id": picking.location_id.id,
+                "location_dest_id": picking.location_dest_id.id,
+            })
 
     def _adopt_existing_materials(self):
         """Upgrade open orders without adding today's BOM to old snapshots.
@@ -365,7 +384,7 @@ class WorkOrderService(models.Model):
         if not lines:
             self.with_context(material_issue_token=_ISSUE_TOKEN).materials_issued = True
             return
-        warehouse = order._get_branch_warehouse()
+        warehouse = order._get_service_material_warehouse(self.product_id, self.workshop_id)
         allow_shortage = warehouse.sudo().workshop_allow_stock_shortage_issue
         company = order.company_id
         location = warehouse.lot_stock_id

@@ -4,7 +4,42 @@ The shell provides ``env``. No financial records are created, posted or edited.
 """
 import json
 from lxml import etree
+from odoo.exceptions import UserError
 from odoo.modules.module import get_manifest
+
+assert env.cr.dbname == "autochapeau_prod_test"
+from odoo.addons.workorder_service_components.models.regional_stock import AUTOFLEX_WAREHOUSE_CODES
+
+warehouse_model = env["stock.warehouse"].sudo()
+regional_routing = {}
+for branch_code in AUTOFLEX_WAREHOUSE_CODES:
+    branches = warehouse_model.search([("code", "=", branch_code)])
+    destinations = set()
+    for branch in branches:
+        try:
+            destinations.add(branch._get_autoflex_warehouse().code)
+        except UserError:
+            destinations.add("missing regional warehouse")
+    regional_routing[branch_code] = sorted(destinations)
+
+category = env["product.category"].sudo().with_context(lang="en_US").search([
+    ("name", "=", "Body Kits & Accessories Parts"),
+])
+products = env["product.product"].sudo()
+accessories = products.search_count([
+    ("categ_id", "child_of", category.ids), ("type", "in", ["product", "consu"]),
+]) if category else 0
+workshops = env["car.workshop"].sudo().search([
+    "|", ("code", "=", "autoflex"), "&", ("code", "=", False), ("name", "ilike", "autoflex"),
+])
+services = products.search([("type", "=", "service"), ("workshop_id", "in", workshops.ids)])
+print("AUTOFLEX_TEST_CONFIGURATION=" + json.dumps({
+    "warehouse_routes": regional_routing,
+    "accessory_products": accessories,
+    "services_with_configured_components": len(services.filtered(
+        lambda service: service.service_part_ids.component_ids
+    )),
+}, sort_keys=True), flush=True)
 
 expected = {
     "account_asset_management": "17.0.1.1.0",

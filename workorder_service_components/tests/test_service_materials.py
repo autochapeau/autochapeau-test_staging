@@ -1,9 +1,13 @@
+from unittest.mock import patch
+
 from lxml import etree
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import Form, TransactionCase, tagged
 from odoo.tests.common import new_test_user
+
+from ..models.regional_stock import AUTOFLEX_WAREHOUSE_CODES
 
 
 @tagged("post_install", "-at_install")
@@ -23,7 +27,9 @@ class TestServiceMaterials(TransactionCase):
         cls.customer = cls.env["res.partner"].create({"name": "Material test customer"})
         brand = cls.env["fleet.vehicle.model.brand"].create({"name": "Material test brand"})
         model = cls.env["fleet.vehicle.model"].create({"name": "Material test car", "brand_id": brand.id})
-        cls.vehicle = cls.env["fleet.vehicle"].create({"model_id": model.id, "license_plate": "MAT-TEST"})
+        cls.vehicle = cls.env["fleet.vehicle"].create({
+            "model_id": model.id, "license_plate": "MAT-TEST", "vin_sn": "MATERIALSTEST0001",
+        })
         cls.material_brand = cls.env["car.material.brand"].create({"name": "Test material manufacturer"})
         cls.env = cls.env(context=dict(cls.env.context, default_material_brand_id=cls.material_brand.id))
         cls.service = cls.env["product.product"].create({"name": "Film installation test", "detailed_type": "service"})
@@ -61,6 +67,108 @@ class TestServiceMaterials(TransactionCase):
 
     def _available(self, product):
         return self.env["stock.quant"]._get_available_quantity(product, self.warehouse.lot_stock_id)
+
+    @patch.dict(AUTOFLEX_WAREHOUSE_CODES, {"ZRY1W": "ZCAFW"}, clear=True)
+    def test_riyadh_autoflex_mixed_sale_and_service_issue(self):
+        company = self.env.company
+        if not company.chart_template:
+            template = self.env["account.chart.template"]
+            template.try_loading(template._guess_chart_template(company.country_id), company, install_demo=False)
+        self.warehouse.code = "ZRY1W"
+        regional = self.env["stock.warehouse"].create({"name": "Central Autoflex QA", "code": "ZCAFW"})
+        root_category = self.env["product.category"].create({"name": "Body Kits & Accessories Parts"})
+        category = self.env["product.category"].create({"name": "Accessories", "parent_id": root_category.id})
+        accessory = self.env["product.product"].create({
+            "name": "Autoflex accessory", "categ_id": category.id, "detailed_type": "product",
+            "invoice_policy": "order",
+        })
+        workshop = self.env["car.workshop"].create({"name": "Autoflex", "code": "autoflex"})
+        self.service.workshop_id = workshop
+        Quant = self.env["stock.quant"]
+        for product, quantity in [(accessory, 10), (self.film, 5), (self.liquid, 1)]:
+            Quant._update_available_quantity(product, regional.lot_stock_id, quantity)
+        analytic = self.env["account.analytic.account"].create({
+            "name": "Riyadh", "plan_id": self.env["account.analytic.plan"].create({"name": "Branches"}).id,
+        })
+        distribution = {str(analytic.id): 100}
+        SaleOrder = self.env["sale.order"]
+        sale = SaleOrder.create({
+            "partner_id": self.customer.id,
+            "order_type": "intern",
+            "vehicle_id": self.vehicle.id,
+            "warehouse_id": self.warehouse.id,
+            **({"branch_id": self.branch.id} if "branch_id" in SaleOrder._fields else {}),
+            "order_line": [Command.create({
+                "product_id": product.id, "product_uom_qty": 1, "price_unit": 100,
+                "analytic_distribution": distribution,
+            }) for product in (accessory | self.liquid | self.service)],
+        })
+        salesperson, team = sale.user_id, sale.team_id
+        sale.action_confirm()
+        accessory_line = sale.order_line.filtered(lambda line: line.product_id == accessory)
+        regular_line = sale.order_line.filtered(lambda line: line.product_id == self.liquid)
+        delivery = accessory_line.move_ids.picking_id
+        self.assertEqual(delivery.location_id, regional.lot_stock_id)
+        self.assertEqual(regular_line.move_ids.location_id, self.warehouse.lot_stock_id)
+        self.assertEqual(sale.warehouse_id, self.warehouse)
+        self.assertEqual((sale.user_id, sale.team_id), (salesperson, team))
+        invoice = sale._create_invoices()
+        if "branch_id" in invoice._fields:
+            self.assertEqual(invoice.branch_id, self.branch)
+        accessory_invoice_line = invoice.invoice_line_ids.filtered(lambda line: line.product_id == accessory)
+        self.assertEqual(accessory_invoice_line.analytic_distribution, distribution)
+        delivery.move_ids.picked = True
+        delivery.button_validate()
+        self.assertEqual(delivery.state, "done")
+        self.assertEqual(Quant._get_available_quantity(accessory, regional.lot_stock_id), 9)
+
+        regular_service = self.env["product.product"].create({
+            "name": "Autochapeau service", "detailed_type": "service",
+        })
+        self.env["car.service.part"].create({
+            "part_id": self.right.id, "service_id": regular_service.id,
+            "component_ids": [Command.create({"product_id": self.film.id, "quantity": 1})],
+        })
+        work = self._order(services=self.service | regular_service, products=[
+            Command.create({"product_id": accessory.id, "quantity": 1}),
+        ])
+        work.sale_order_id = sale
+        self._start(work)
+        self.assertIn(accessory, work.product_ids.product_id)
+        self.assertNotIn(accessory, work.picking_id.move_ids.product_id)
+        flex_task = work.service_ids.filtered(lambda task: task.product_id == self.service)
+        regular_task = work.service_ids - flex_task
+        self.assertEqual(work.product_ids.filtered(
+            lambda line: line.source_task_id == flex_task).availability_warehouse_id, regional)
+        self.assertFalse(any(work.product_ids.mapped("material_stock_shortage")))
+        work.action_finish_materials()
+        self.assertEqual(flex_task.material_picking_id.location_id, regional.lot_stock_id)
+        self.assertEqual(regular_task.material_picking_id.location_id, self.warehouse.lot_stock_id)
+        self.assertEqual(Quant._get_available_quantity(self.film, regional.lot_stock_id), 0)
+        self.assertEqual(self._available(self.film), 99)
+
+    def test_autoflex_regional_warehouse_map(self):
+        self.assertEqual(AUTOFLEX_WAREHOUSE_CODES, {
+            "RY1WH": "CAFWH", "RY2WH": "CAFWH", "KHWH": "EAFWH",
+            "DAWH": "EAFWH", "JEWH": "WAFWH",
+        })
+        test_codes = {
+            "ZRY1W": "ZCAFW", "ZRY2W": "ZCAFW", "ZKHWH": "ZEAFW",
+            "ZDAWH": "ZEAFW", "ZJEWH": "ZWAFW",
+        }
+        Warehouse = self.env["stock.warehouse"]
+        with patch.dict(AUTOFLEX_WAREHOUSE_CODES, test_codes, clear=True):
+            regional = {
+                code: Warehouse.create({"name": code, "code": code})
+                for code in ("ZCAFW", "ZEAFW", "ZWAFW")
+            }
+            for branch_code, stock_code in test_codes.items():
+                with self.subTest(branch=branch_code):
+                    self.warehouse.code = branch_code
+                    self.assertEqual(self.warehouse._get_autoflex_warehouse(), regional[stock_code])
+            regional["ZWAFW"].active = False
+            with self.assertRaisesRegex(UserError, "ZWAFW"):
+                self.warehouse._get_autoflex_warehouse()
 
     def _linear_film_recipe(self, category_only=False):
         category = self._categorized_materials()
@@ -920,7 +1028,7 @@ class TestServiceMaterials(TransactionCase):
         self.assertEqual(lines.mapped("branch_available_qty"), [4, 4])
         self.assertTrue(all(lines.mapped("material_stock_shortage")))
         message = lines[0]._onchange_warn_branch_stock()["warning"]
-        self.assertEqual(message["title"], "Insufficient Branch Stock")
+        self.assertEqual(message["title"], "Insufficient Material Stock")
         self.assertIn(self.warehouse.name, message["message"])
         self.assertIn("5.00", message["message"])
         self.assertEqual(self._available(self.film), 4)

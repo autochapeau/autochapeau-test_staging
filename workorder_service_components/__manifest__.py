@@ -1,10 +1,10 @@
 {
     "name": "Work Order Service Components",
     "summary": "Vehicle parts, service materials and stock consumption when work finishes",
-    "version": "17.0.5.1.0",
+    "version": "17.0.5.2.0",
     "author": "Wellknot",
     "category": "Services",
-    "depends": ["work_orders", "workorder_task_quality"],
+    "depends": ["work_orders", "workorder_task_quality", "sale_stock"],
     "data": [
         "security/workshop_flow.xml",
         "security/ir.model.access.csv",
