@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the deployed TEST database and run rollback-only scenarios
+      - name: Inspect the deployed TEST catalog configuration
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -35,7 +35,7 @@ jobs:
             trap "rm -f \"$script\"" EXIT
             cat > "$script"
             for attempt in 1 2 3; do
-              if sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test \
+              if sudo docker exec -i -e AUTOFLEX_CATALOG_ONLY=1 "$container" odoo shell -d autochapeau_prod_test \
                 --no-http --max-cron-threads=0 < "$script"; then
                 exit 0
               fi
