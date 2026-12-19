@@ -128,6 +128,9 @@
             <xpath expr="//field[@name='category_id']" position="after">
                 <field name="contact_partner_type"/>
             </xpath>
+            <xpath expr="//field[@name='mobile']" position="attributes">
+                <attribute name="required">contact_partner_type != 'agency_salesperson'</attribute>
+            </xpath>
             <xpath expr="//field[@name='ref']" position="attributes">
                 <attribute name="readonly">1</attribute>
             </xpath>

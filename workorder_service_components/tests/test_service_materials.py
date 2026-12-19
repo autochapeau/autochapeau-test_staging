@@ -49,10 +49,10 @@ class TestServiceMaterials(TransactionCase):
         cls.env["stock.quant"]._update_available_quantity(cls.film, cls.warehouse.lot_stock_id, 100)
         cls.env["stock.quant"]._update_available_quantity(cls.liquid, cls.warehouse.lot_stock_id, 100)
 
-    def _order(self, services=None, products=None):
+    def _order(self, services=None, products=None, branch=None):
         return self.env["car.work.order"].create({
             "partner_id": self.customer.id, "vehicle_id": self.vehicle.id,
-            "branch_id": self.branch.id, "company_id": self.env.company.id,
+            "branch_id": (branch or self.branch).id, "company_id": self.env.company.id,
             "service_ids": [Command.create({"product_id": service.id, "staff_ids": [Command.set(self.staff.ids)]})
                             for service in (services or self.service)],
             "product_ids": products or [],
@@ -275,6 +275,7 @@ class TestServiceMaterials(TransactionCase):
         line = order.product_ids
         preparer = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
             login='tinting_material_preparer', groups='workorder_service_components.group_workshop_material_preparer')
+        self.warehouse.workshop_preparer_ids = preparer
         request = self.env['car.workshop.preparation'].create({
             'workorder_id': order.id, 'task_id': line.source_task_id.id, 'service_id': line.service_id.id,
             'company_id': order.company_id.id, 'user_ids': [Command.link(preparer.id)],
@@ -509,6 +510,11 @@ class TestServiceMaterials(TransactionCase):
         self.env["stock.quant"]._update_available_quantity(approved, self.warehouse.lot_stock_id, 1)
         manager = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
                                 login="legacy_preparation_manager", groups="work_orders.group_workshop_manager")
+        self.warehouse.write({
+            "work_order_manager_ids": [Command.link(manager.id)],
+            "workshop_task_manager_ids": [Command.link(manager.id)],
+            "workshop_material_manager_ids": [Command.link(manager.id)],
+        })
         order = order.with_user(manager)
         with self.assertRaises(AccessError):
             order.material_preparation_enabled = True
@@ -539,6 +545,8 @@ class TestServiceMaterials(TransactionCase):
 
     def test_manager_can_finish_without_stock_administrator_access(self):
         user = new_test_user(self.env, login="material_test_manager", groups="work_orders.group_workshop_manager")
+        self.warehouse.work_order_manager_ids = user
+        self.warehouse.workshop_task_manager_ids = user
         self.staff.user_id = user
         order = self._order()
         self._start(order)
@@ -942,6 +950,8 @@ class TestServiceMaterials(TransactionCase):
     def test_workshop_manager_can_batch_configure_and_replace_before_issue(self):
         category = self._categorized_materials()
         user = new_test_user(self.env, login="material_batch_manager", groups="work_orders.group_workshop_manager")
+        self.warehouse.work_order_manager_ids = user
+        self.warehouse.workshop_task_manager_ids = user
         self.staff.user_id = user
         template = self._batch_template()
         batch = self._batch(template, category)
@@ -1406,6 +1416,7 @@ class TestServiceMaterials(TransactionCase):
         preparer = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
                                  login="quantity_preparer",
                                  groups="workorder_service_components.group_workshop_material_preparer")
+        self.warehouse.workshop_preparer_ids = preparer
         request = self.env["car.workshop.preparation"].create({
             "workorder_id": order.id, "task_id": line.source_task_id.id, "service_id": line.service_id.id,
             "company_id": order.company_id.id, "user_ids": [Command.link(preparer.id)],
@@ -1428,6 +1439,74 @@ class TestServiceMaterials(TransactionCase):
         self.assertAlmostEqual(line.suggested_qty, 12)
         with self.assertRaises(ValidationError), self.env.cr.savepoint():
             request.line_ids.used_uom_id = self.env.ref("uom.product_uom_meter")
+
+    def test_warehouse_roles_limit_visibility_to_the_warehouse_and_assignment(self):
+        roles = self.env(context=dict(self.env.context, no_reset_password=True))
+        manager = new_test_user(roles, login="warehouse_scope_manager", groups="work_orders.group_workshop_manager")
+        technician = new_test_user(
+            roles, login="warehouse_scope_technician", groups="work_orders.group_workshop_employee",
+        )
+        self.staff.user_id = technician
+        other_branch = self.env["hr.department"].create({
+            "name": "Other workshop branch", "department_type": "branche",
+        })
+        other_warehouse = self.env["stock.warehouse"].create({
+            "name": "Other workshop warehouse", "code": "MAT2", "branch_id": other_branch.id,
+            "company_id": self.env.company.id,
+        })
+        self.warehouse.write({
+            "work_order_manager_ids": [Command.link(manager.id)],
+            "work_order_technician_ids": [Command.link(technician.id)],
+            "workshop_task_manager_ids": [Command.link(manager.id)],
+            "workshop_task_technician_ids": [Command.link(technician.id)],
+        })
+        assigned = self._order()
+        other = self._order(branch=other_branch)
+        self.assertEqual(other.warehouse_id, other_warehouse)
+        unassigned = self._order()
+        another_staff = self.env["hr.employee"].create({
+            "name": "Unassigned workshop staff", "is_technician": True, "branch_id": self.branch.id,
+        })
+        unassigned.service_ids.staff_ids = another_staff
+        orders = assigned | unassigned | other
+        tasks = orders.service_ids
+        for records, expected_manager, expected_technician in (
+            (orders, assigned | unassigned, assigned),
+            (tasks, (assigned | unassigned).service_ids, assigned.service_ids),
+        ):
+            domain = [("id", "in", records.ids)]
+            self.assertEqual(records.with_user(manager).search(domain), expected_manager)
+            self.assertEqual(records.with_user(technician).search(domain), expected_technician)
+        with self.assertRaises(AccessError):
+            other.with_user(technician).read(["name"])
+        self.warehouse.workshop_task_technician_ids = False
+        self.assertFalse(tasks.with_user(technician).search([("id", "in", tasks.ids)]))
+        self.assertTrue(assigned.with_user(technician).search([("id", "=", assigned.id)]))
+
+        preparer = new_test_user(
+            roles, login="warehouse_scope_preparer",
+            groups="workorder_service_components.group_workshop_material_preparer",
+        )
+        self.warehouse.workshop_material_manager_ids = manager
+        self.warehouse.workshop_preparer_ids = preparer
+        requests = self.env["car.workshop.preparation"].create([
+            {
+                "workorder_id": order.id,
+                "task_id": order.service_ids.id,
+                "company_id": order.company_id.id,
+                "service_id": self.service.id,
+                "user_ids": [Command.link(preparer.id)] if order != unassigned else [],
+                "line_ids": [Command.create({"material_line_id": order.product_ids[0].id})],
+            }
+            for order in (assigned, unassigned, other)
+        ])
+        for records, expected_manager, expected_preparer in (
+            (requests, requests[:2], requests[:1]),
+            (requests.line_ids, requests[:2].line_ids, requests[:1].line_ids),
+        ):
+            domain = [("id", "in", records.ids)]
+            self.assertEqual(records.with_user(manager).search(domain), expected_manager)
+            self.assertEqual(records.with_user(preparer).search(domain), expected_preparer)
 
     def test_appointment_preparation_and_role_scoped_execution(self):
         recipe = self._film_recipe()
@@ -1458,6 +1537,13 @@ class TestServiceMaterials(TransactionCase):
         with Form(self.warehouse) as warehouse_form:
             warehouse_form.workshop_preparer_ids.add(preparer)
             warehouse_form.workshop_preparer_ids.add(second_preparer)
+        self.warehouse.write({
+            "work_order_manager_ids": [Command.link(manager.id)],
+            "work_order_technician_ids": [Command.set((technician | second_technician).ids)],
+            "workshop_task_manager_ids": [Command.link(manager.id)],
+            "workshop_task_technician_ids": [Command.set((technician | second_technician).ids)],
+            "workshop_material_manager_ids": [Command.link(manager.id)],
+        })
         task_check = self.env["qa.check.item"].create({"name": "Check cut edges"})
         final_check = self.env["qa.check.item"].create({"name": "Inspect finished vehicle"})
         workshop = self.env["car.workshop"].create({"name": "Film Workshop",

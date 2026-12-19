@@ -286,10 +286,12 @@ class WorkOrder(models.Model):
         self.ensure_one()
         if self.state not in ("confirmed", "progress"):
             raise UserError(_("Confirm the work order before starting services."))
+        tasks = self.sudo().service_ids.filtered(lambda task: task.state in ("waiting", "ready")).with_env(self.env)
+        tasks.check_access_rule("write")
         self._adopt_existing_materials()
         if self.state == "confirmed":
             self.action_progress()
-        for task in self.service_ids.filtered(lambda item: item.state in ("waiting", "ready")):
+        for task in tasks:
             task.action_start()
         return True
 
@@ -297,7 +299,8 @@ class WorkOrder(models.Model):
         self.ensure_one()
         if self.state != "progress":
             raise UserError(_("Start the work order before finishing services."))
-        pending = self.service_ids.filtered(lambda item: not item.materials_issued)
+        pending = self.sudo().service_ids.filtered(lambda task: not task.materials_issued).with_env(self.env)
+        pending.check_access_rule("write")
         if pending.filtered(lambda item: item.state != "progress"):
             raise UserError(_("Start or resume all unfinished services before pressing Finish."))
         with self.env.cr.savepoint():
@@ -347,7 +350,7 @@ class WorkOrderService(models.Model):
         self.ensure_one()
         self.check_access_rights("write")
         self.check_access_rule("write")
-        order = self.workorder_id
+        order = self.sudo().workorder_id
         order.invalidate_recordset(["state", "product_ids"])
         # Serialize all tasks for an order; ORM stock updates and the issue flag
         # commit together. A repeated finish after QA rework never issues twice.
@@ -368,8 +371,8 @@ class WorkOrderService(models.Model):
 
     def _issue_materials(self):
         self.ensure_one()
-        order = self.workorder_id
-        task_lines = order.sudo().product_ids.filtered(lambda line: line.source_task_id.id == self.id)
+        order = self.sudo().workorder_id
+        task_lines = order.product_ids.filtered(lambda line: line.source_task_id.id == self.id)
         # Old open orders are checked too before any stock movement is created.
         task_lines._check_actual_dimensions()
         # Refresh derived quantities on legacy open orders with two-decimal

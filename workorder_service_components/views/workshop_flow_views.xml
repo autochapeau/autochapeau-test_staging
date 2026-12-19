@@ -76,7 +76,7 @@
         <field name="name">Materials to Prepare</field>
         <field name="res_model">car.workshop.preparation</field>
         <field name="view_mode">tree,form</field>
-        <field name="domain">[('state', '=', 'pending')]</field>
+        <field name="domain">[]</field>
     </record>
     <menuitem id="menu_workshop_pending_preparation" name="Materials to Prepare" parent="work_orders.car_work_order_menu_root"
               action="action_workshop_pending_preparation" sequence="12"
@@ -177,6 +177,7 @@
         <field name="inherit_id" ref="work_orders.view_warehouse_inherit_branch"/>
         <field name="arch" type="xml">
             <field name="branch_id" position="after">
+                <field name="workshop_material_manager_ids" widget="many2many_tags" options="{'no_create': True}"/>
                 <label for="workshop_preparer_ids"/>
                 <div>
                     <field name="workshop_preparer_ids" widget="many2many_tags"

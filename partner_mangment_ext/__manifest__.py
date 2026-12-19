@@ -1,7 +1,7 @@
 {
     "name": "Partner Management Ext",
     "summary": "Customer gender, nationality, CR, national address, and line-only sale discounts",
-    "version": "17.0.1.1.11",
+    "version": "17.0.1.1.12",
     "author": "Gulfboost",
     "category": "Contacts",
     "depends": [

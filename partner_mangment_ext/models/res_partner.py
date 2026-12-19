@@ -25,7 +25,7 @@ class ResPartner(models.Model):
 
     def _requires_company_extra_fields(self):
         self.ensure_one()
-        return self.is_company and not self.parent_id
+        return self.is_company and not self.parent_id and self.contact_partner_type != "agency_salesperson"
 
     @api.model
     def default_get(self, fields_list):
@@ -54,7 +54,7 @@ class ResPartner(models.Model):
                     "Please select the country before entering the mobile number."
                 ))
 
-    @api.constrains("company_type", "is_company", "parent_id", "street", "vat", "company_registry")
+    @api.constrains("contact_partner_type", "company_type", "is_company", "parent_id", "street", "vat", "company_registry")
     def _check_company_required_fields(self):
         for partner in self:
             if not partner._requires_company_extra_fields():

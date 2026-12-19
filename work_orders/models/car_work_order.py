@@ -178,6 +178,29 @@ class CarWorkOrder(models.Model):
         readonly=True,
         help="Branch selected in check-in."
     )
+    warehouse_id = fields.Many2one(
+        "stock.warehouse", compute="_compute_warehouse_id", store=True, index=True, auto_join=True,
+    )
+    assigned_technician_user_ids = fields.Many2many(
+        "res.users", compute="_compute_assigned_technician_user_ids", store=True,
+    )
+
+    @api.depends(
+        "company_id", "branch_id.workshop_warehouse_ids.active",
+        "branch_id.workshop_warehouse_ids.company_id", "branch_id.workshop_warehouse_ids.sequence",
+    )
+    def _compute_warehouse_id(self):
+        for order in self:
+            warehouses = order.branch_id.with_context(active_test=False).workshop_warehouse_ids
+            order.warehouse_id = warehouses.filtered(
+                lambda warehouse: warehouse.active and warehouse.company_id == order.company_id
+            ).sorted(lambda warehouse: (warehouse.sequence, warehouse.id))[:1]
+
+    @api.depends("service_ids.staff_ids.user_id")
+    def _compute_assigned_technician_user_ids(self):
+        for order in self:
+            order.assigned_technician_user_ids = order.service_ids.staff_ids.user_id
+
     qa_check_item_ids = fields.One2many(
         'workorder.qa.check.item', 'workorder_id', string='QA Check List', copy=False)
 
@@ -422,7 +445,7 @@ class CarWorkOrder(models.Model):
         "car.workorder.service", "workorder_id", "Services")
     all_tasks_done = fields.Boolean(
         string="All Tasks Finished",
-        compute="_compute_all_tasks_done",
+        compute="_compute_all_tasks_done", compute_sudo=True,
     )
     product_ids = fields.One2many(
         "car.workorder.product", "workorder_id", "Products")
@@ -480,11 +503,13 @@ class CarWorkOrder(models.Model):
             name = self.env["ir.sequence"].next_by_code("car.work.order.seq")
             vals.update({"name": name})
             # If not set, get from checkin (even if not in vals)
-            checkin_id = vals.get('car_checkin_id')
-            if not vals.get('branch_id') and checkin_id:
-                checkin = self.env['car.checkin'].browse(checkin_id)
+            if not vals.get("branch_id"):
+                appointment = self.env["car.appointment"].browse(
+                    vals.get("appointment_id") or self.env.context.get("default_appointment_id")
+                )
+                checkin = self.env["car.checkin"].browse(vals.get("car_checkin_id")) or appointment.car_checkin_id
                 if checkin.branch_id:
-                    vals['branch_id'] = checkin.branch_id.id
+                    vals["branch_id"] = checkin.branch_id.id
             rec = super().create(vals)
             # If still not set, try to get from related checkin (for manual creations)
             if not rec.branch_id and rec.car_checkin_id and rec.car_checkin_id.branch_id:
@@ -540,6 +565,8 @@ class CarWorkOrder(models.Model):
 
     def action_confirm(self):
         self.ensure_one()
+        all_services = self.sudo().service_ids.with_env(self.env)
+        all_services.check_access_rule("read")
         if self.checkin_state != "done":
             raise UserError(
                 _("Check-in must be completed (status 'Done') before you can confirm this work order."))
@@ -571,14 +598,7 @@ class CarWorkOrder(models.Model):
                 _("Work order %s has no branch. Set the branch before confirming.")
                 % self.display_name
             )
-        company = self.company_id or self.env.company
-        warehouse = self.env["stock.warehouse"].sudo().search(
-            [
-                ("branch_id", "=", branch.id),
-                ("company_id", "=", company.id),
-            ],
-            limit=1,
-        )
+        warehouse = self.sudo().warehouse_id
         if not warehouse:
             raise UserError(
                 _("No warehouse is linked to branch '%s'. "
@@ -896,6 +916,10 @@ class CarWorkOrderService(models.Model):
     branch_id = fields.Many2one(
         'hr.department', related='workorder_id.branch_id', store=False, string='Branch')
     workshop_id = fields.Many2one("car.workshop")
+    warehouse_id = fields.Many2one(
+        related="workorder_id.warehouse_id", store=True, index=True, auto_join=True,
+    )
+    company_id = fields.Many2one(related="workorder_id.company_id", store=True, index=True)
     workcenter_id = fields.Many2one("car.workcenter")
     expected_duration = fields.Float()
     staff_ids = fields.Many2many(
