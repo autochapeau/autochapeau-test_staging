@@ -5,6 +5,7 @@ on:
     branches: [codex/invoice-warranty-test-release]
     paths:
       - .github/workflows/invoice-warranty-test-verify.yml
+      - .github/verification/invoice_warranty_find_and_verify.py
 
 permissions:
   contents: read

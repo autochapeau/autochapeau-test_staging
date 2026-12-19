@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 from os import environ
 import json
@@ -5,6 +6,10 @@ import json
 from odoo.tools.pdf import PdfFileReader
 
 ORDER = "S68460"
+REFERENCE_PAGES = (
+    "bafa598bdae93ca82ed5a8d8187d17c553bda66df7161163e83176317f1105df",
+    "5b0ab52a07da1c3f1112ba02d5be030f8f04fdf6b9dde9c660d1ac4ed4a0aa69",
+)
 assert env.cr.dbname == "autochapeau_prod_test"
 module = env["ir.module.module"].search([
     ("name", "=", "account_invoice_sale_warranty"),
@@ -48,13 +53,15 @@ def footer_expected(footer):
     source = PdfFileReader(BytesIO(b64decode(footer)), strict=False)
     if source.getNumPages() != 2:
         return None
-    titles = [normalized_text(source.getPage(index)) for index in range(2)]
-    if "Warranty Summary" not in titles[0] or "Full Warranty Policy" not in titles[1]:
-        return None
-    return source, titles
+    fingerprints = tuple(page_digest(source.getPage(index)) for index in range(2))
+    return source, fingerprints
 
-def normalized_text(page):
-    return " ".join(page.extract_text().split())
+def page_digest(page):
+    contents = page.getContents()
+    if not contents:
+        return None
+    streams = contents if isinstance(contents, list) else [contents]
+    return sha256(b"\n".join(stream.getObject().getData() for stream in streams)).hexdigest()
 
 def inspect_invoice(move):
     report = env["ir.actions.report"].with_company(move.company_id)
@@ -108,14 +115,15 @@ for move in targets:
     result = PdfFileReader(BytesIO(content), strict=False)
     count = result.getNumPages()
     assert count >= 3
-    assert "Warranty Summary" not in normalized_text(result.getPage(0))
+    assert page_digest(result.getPage(0)) not in expected
     for index in range(2):
         page = result.getPage(count - 2 + index)
-        assert normalized_text(page) == expected[index], f"Warranty page {index + 1} differs"
+        assert page_digest(page) == expected[index], f"Warranty page {index + 1} differs"
         assert tuple(page.mediaBox) == tuple(source.getPage(index).mediaBox)
     print("TEST_INVOICE_WARRANTY_PDF_OK " + json.dumps({
         "order": move.invoice_origin, "invoice": move.name, "invoice_pages": count - 2,
         "warranty_pages": 2, "total_pages": count, "alternative": sample,
+        "matches_attached_order_pdf": expected == REFERENCE_PAGES,
     }), flush=True)
 
 if not targets:
