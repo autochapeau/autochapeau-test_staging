@@ -34,7 +34,7 @@ jobs:
           service=autochapeau_staging_odoo_odoo
           container=$(sudo docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | head -1)
           test -n "$container"
-          sudo docker exec "$container" python3 -c +            "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=10).status == 200"
+          sudo docker exec "$container" python3 -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=10).status == 200"
           qa_script=$(mktemp)
           qa_log=$(mktemp)
           trap 'rm -f "$qa_script" "$qa_log"' EXIT
@@ -76,7 +76,7 @@ jobs:
           print("TEST_WORKSHOP_ACCEPTANCE=4 passed (manager, technician, preparation access, agency forms without VAT)", flush=True)
           ODOO
           for attempt in 1 2 3; do
-            if sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 +              < "$qa_script" > "$qa_log" 2>&1; then
+            if sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 < "$qa_script" > "$qa_log" 2>&1; then
               grep -E 'TEST_WORKSHOP_|Starting Test' "$qa_log"
               grep -q '^TEST_WORKSHOP_ACCEPTANCE=' "$qa_log"
               exit 0
