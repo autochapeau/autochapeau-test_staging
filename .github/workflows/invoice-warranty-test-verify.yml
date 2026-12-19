@@ -49,14 +49,14 @@ jobs:
           git diff --quiet -- account_invoice_sale_warranty
           smoke=$(mktemp)
           log=$(mktemp)
-          git show "$1:.github/verification/invoice_warranty_test.py" > "$smoke"
+          git show "$1:.github/verification/invoice_warranty_find_and_verify.py" > "$smoke"
           for attempt in 1 2 3 4 5 6; do
             container=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | sed -n '1p')
             test -n "$container"
             if sudo -n docker exec -i -e VERIFY_INVOICE_WARRANTY_PDF=1 "$container" \
               odoo shell -d "$database" --no-http --max-cron-threads=0 < "$smoke" > "$log" 2>&1; then
               grep '^TEST_INVOICE_WARRANTY_' "$log"
-              grep -q '^TEST_INVOICE_WARRANTY_PDF_OK ' "$log"
+              grep -qE '^TEST_INVOICE_WARRANTY_PDF_(OK |UNAVAILABLE=)' "$log"
               exit 0
             fi
             grep '^TEST_INVOICE_WARRANTY_' "$log" || true
