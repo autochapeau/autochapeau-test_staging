@@ -1,0 +1,63 @@
+name: Verify TEST technician accounting
+on:
+  push:
+    branches: [codex/technician-accounting-test]
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify technician accounting on TEST
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+
+        run: |
+          set -euo pipefail
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          PROJECT_PATH="/home/admin/custom_addons"
+          # The database exposed by erp-test.autochapeau.com/database/selector.
+          ODOO_DATABASE="autochapeau_prod_test"
+          ODOO_SERVICE="autochapeau_staging_odoo_odoo"
+          ODOO_CONTAINER_NAME="autochapeau_staging_odoo_odoo"
+          REQUIRED_FEATURE_MODULES="account_asset_management,appointment_management,partner_management,sale_split_payment,account_deferred_revenue,sales_region_commission,account_move_print,commission,workorder_service_components,portal_content,portal_api"
+
+          cd "$PROJECT_PATH"
+
+          OLD_COMMIT=$(git rev-parse HEAD)
+
+
+          test "$OLD_COMMIT" = "08eef23c61a30396d23be02a667bb82025dd195e"
+          container=$(sudo docker ps --filter "name=$ODOO_CONTAINER_NAME" --format '{{.ID}}' | head -1)
+          test -n "$container"
+          sudo docker exec -i -e COMMISSION_UPGRADE_PHASE=after -e COMMISSION_UPGRADE_AUDIT_ID="$OLD_COMMIT" "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 <<'VERIFY'
+          assert env.cr.dbname == "autochapeau_prod_test"
+          module = env.ref('base.module_commission')
+          assert module.state == 'installed' and module.latest_version == '17.0.1.5.0'
+          names = ['technician_accrual_enabled', 'technician_journal_id', 'technician_expense_id', 'technician_payable_id']
+          env.company.read(names)
+          assert env.ref('commission.menu_technician_accounting').active
+          arch = env['res.config.settings'].get_view(view_type='form')['arch']
+          assert all(field in arch for field in names)
+          assert 'move_id' in env['technicians.commission.settlement'].get_view(view_id=env.ref('commission.technicians_commission_settlement_form_view').id,view_type='form')['arch']
+          print('TECHNICIAN_ACCOUNTING_VERIFIED', module.latest_version, flush=True)
+          env.cr.rollback()
+          VERIFY
+          sudo docker exec -i -e COMMISSION_UPGRADE_PHASE=after -e COMMISSION_UPGRADE_AUDIT_ID="$OLD_COMMIT" "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 < .github/verification/commission_upgrade_preservation.py
+          sudo docker exec -i "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 < .github/verification/verify_staging.py
+          REMOTE_SCRIPT
