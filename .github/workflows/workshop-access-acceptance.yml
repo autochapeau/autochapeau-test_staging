@@ -1,0 +1,92 @@
+name: Verify deployed workshop access on TEST
+
+on:
+  push:
+    branches: [codex/test-workshop-acceptance]
+    paths: [.github/workflows/workshop-access-acceptance.yml]
+
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check the deployed versions and run rollback-only acceptance tests
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/admin/custom_addons
+          release=$(git rev-parse HEAD)
+          test "$release" = fd54438bc2216d17cd30367ad1253b0a656a8e81
+          service=autochapeau_staging_odoo_odoo
+          container=$(sudo docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | head -1)
+          test -n "$container"
+          sudo docker exec "$container" python3 -c +            "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=10).status == 200"
+          qa_script=$(mktemp)
+          qa_log=$(mktemp)
+          trap 'rm -f "$qa_script" "$qa_log"' EXIT
+          cat > "$qa_script" <<'ODOO'
+          import json
+          import socket
+
+          from odoo import tools
+          from odoo.modules.module import get_manifest
+          from odoo.tests import loader
+
+          assert env.cr.dbname == "autochapeau_prod_test"
+          modules = ("work_orders", "workorder_service_components", "partner_management", "partner_mangment_ext")
+          versions = {}
+          for module in env["ir.module.module"].search([("name", "in", modules)]):
+              assert module.state == "installed" and module.latest_version == get_manifest(module.name)["version"]
+              versions[module.name] = module.latest_version
+          assert set(versions) == set(modules)
+          print("TEST_WORKSHOP_VERSIONS=" + json.dumps(versions, sort_keys=True), flush=True)
+
+          tools.config["test_tags"] = ",".join((
+              "/workorder_service_components:TestServiceMaterials.test_warehouse_roles_limit_visibility_to_the_warehouse_and_assignment",
+              "/workorder_service_components:TestServiceMaterials.test_appointment_preparation_and_role_scoped_execution",
+              "/partner_mangment_ext:TestAgencySalesperson",
+          ))
+          suite = loader.make_suite(["workorder_service_components", "partner_mangment_ext"], position="post_install")
+          original_connect = socket.socket.connect
+
+          def no_external_network(sock, address):
+              raise RuntimeError("External connections are disabled for the acceptance tests")
+
+          socket.socket.connect = no_external_network
+          try:
+              result = loader.run_suite(suite)
+          finally:
+              socket.socket.connect = original_connect
+              env.cr.rollback()
+          assert result.testsRun == 4 and not (result.failures_count or result.errors_count or result.skipped)
+          print("TEST_WORKSHOP_ACCEPTANCE=4 passed (manager, technician, preparation access, agency forms without VAT)", flush=True)
+          ODOO
+          for attempt in 1 2 3; do
+            if sudo docker exec -i "$container" odoo shell -d autochapeau_prod_test --no-http --max-cron-threads=0 +              < "$qa_script" > "$qa_log" 2>&1; then
+              grep -E 'TEST_WORKSHOP_|Starting Test' "$qa_log"
+              grep -q '^TEST_WORKSHOP_ACCEPTANCE=' "$qa_log"
+              exit 0
+            fi
+            if [ "$attempt" != 3 ] && grep -Eq 'lock timeout|LockNotAvailable' "$qa_log"; then
+              echo "Temporary database lock during verification, retrying"
+              sleep 15
+            else
+              tail -n 90 "$qa_log"
+              exit 1
+            fi
+          done
+          REMOTE
