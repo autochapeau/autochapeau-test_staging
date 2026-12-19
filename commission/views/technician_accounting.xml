@@ -1,0 +1,44 @@
+<odoo>
+    <record id="technician_accounting_settings" model="ir.ui.view">
+        <field name="name">Technician commission accounting</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="account.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//app[@name='account']" position="inside">
+                <block title="Technician Commission Accounting" name="technician_commission_accounting" groups="account.group_account_manager">
+                    <setting string="Accrue technician commissions on settlement" company_dependent="1"
+                             help="Settle posts an expense and a liability per technician at the end of the settlement period. No payment is made.">
+                        <field name="technician_accrual_enabled"/>
+                        <div class="content-group" invisible="not technician_accrual_enabled">
+                            <div class="row mt16">
+                                <label for="technician_journal_id" class="col-lg-5 o_light_label"/>
+                                <field name="technician_journal_id" required="technician_accrual_enabled"
+                                       domain="[('company_id','=',company_id),('type','=','general')]"/>
+                            </div>
+                            <div class="row mt16">
+                                <label for="technician_expense_id" class="col-lg-5 o_light_label"/>
+                                <field name="technician_expense_id" required="technician_accrual_enabled"
+                                       domain="[('company_id','=',company_id),('deprecated','=',False),('account_type','in',['expense','expense_direct_cost'])]"/>
+                            </div>
+                            <div class="row mt16">
+                                <label for="technician_payable_id" class="col-lg-5 o_light_label"/>
+                                <field name="technician_payable_id" required="technician_accrual_enabled"
+                                       domain="[('company_id','=',company_id),('deprecated','=',False),('account_type','in',['liability_current','liability_payable'])]"/>
+                            </div>
+                        </div>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+    <record id="action_technician_accounting" model="ir.actions.act_window">
+        <field name="name">Technician Commission Accounting</field>
+        <field name="res_model">res.config.settings</field>
+        <field name="view_mode">form</field>
+        <field name="target">inline</field>
+        <field name="context">{'module': 'account'}</field>
+    </record>
+    <menuitem id="menu_technician_accounting" name="Technician Commission Accounting"
+              parent="menu_commission_management" action="action_technician_accounting"
+              groups="account.group_account_manager" sequence="90"/>
+</odoo>

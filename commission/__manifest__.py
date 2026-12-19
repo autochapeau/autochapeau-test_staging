@@ -1,6 +1,6 @@
 {
     "name": "Commissions",
-    "version": "17.0.1.4.0",
+    "version": "17.0.1.5.0",
     "author": "Wellknot",
     "category": "Invoicing",
     "license": "AGPL-3",
@@ -9,6 +9,7 @@
         "security/commission_security.xml",
         "security/ir.model.access.csv",
         "views/menu.xml",
+        "views/technician_accounting.xml",
         "views/commission_views.xml",
         "views/commission_category_views.xml",
         "views/commission_target_employee_views.xml",

@@ -49,7 +49,7 @@ expected = {
     "account_deferred_revenue": get_manifest("account_deferred_revenue")["version"],
     "sales_region_commission": get_manifest("sales_region_commission")["version"],
     "account_move_print": "17.0.1.2.2",
-    "commission": "17.0.1.4.0",
+    "commission": "17.0.1.5.0",
     "work_orders": get_manifest("work_orders")["version"],
     "workorder_service_components": get_manifest("workorder_service_components")["version"],
 }
@@ -63,12 +63,16 @@ for name, version in expected.items():
 fields = {"account.journal": ["service_advance_account_id", "collection_fee_enabled", "require_payment_attachment"],
     "account.payment": ["collection_net_amount", "transfer_proof_ids", "cash_stage", "cash_holder_name"],
     "sale.order.payment": ["transfer_proof_ids", "cash_holder_name", "provider_payment_confirmed"],
+    "res.company": ["technician_accrual_enabled", "technician_journal_id", "technician_expense_id", "technician_payable_id"],
+    "technicians.commission.settlement": ["move_id"],
     "sales.commission.target": ["period_type", "date_end", "member_target_ids"],
     "sales.commission.rule": ["tier_ids", "personal_target", "apply_discount_adjustment"],
     "account.move.line": ["is_service_advance", "collection_charge_kind"],
     "crm.team": ["sales_analytic_account_id"],
     "res.partner": ["contact_partner_type"],
     "account.move": ["asset_schedule_entry"]}
+assert env.ref("commission.menu_technician_accounting").active
+assert env.ref("commission.technician_accounting_settings").active
 for model, names in fields.items():
     assert set(names).issubset(env[model]._fields), (model, names)
     # Registry metadata alone can pass while the website database lacks columns.
