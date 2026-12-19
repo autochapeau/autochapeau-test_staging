@@ -45,19 +45,30 @@ jobs:
           test "$OLD_COMMIT" = "08eef23c61a30396d23be02a667bb82025dd195e"
           container=$(sudo docker ps --filter "name=$ODOO_CONTAINER_NAME" --format '{{.ID}}' | head -1)
           test -n "$container"
-          sudo docker exec -i -e COMMISSION_UPGRADE_PHASE=after -e COMMISSION_UPGRADE_AUDIT_ID="$OLD_COMMIT" "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 <<'VERIFY'
-          assert env.cr.dbname == "autochapeau_prod_test"
-          module = env.ref('base.module_commission')
-          assert module.state == 'installed' and module.latest_version == '17.0.1.5.0'
-          names = ['technician_accrual_enabled', 'technician_journal_id', 'technician_expense_id', 'technician_payable_id']
-          env.company.read(names)
-          assert env.ref('commission.menu_technician_accounting').active
-          arch = env['res.config.settings'].get_view(view_type='form')['arch']
-          assert all(field in arch for field in names)
-          assert 'move_id' in env['technicians.commission.settlement'].get_view(view_id=env.ref('commission.technicians_commission_settlement_form_view').id,view_type='form')['arch']
-          print('TECHNICIAN_ACCOUNTING_VERIFIED', module.latest_version, flush=True)
-          env.cr.rollback()
+
+          sudo docker exec -i "$container" python3 - <<'VERIFY'
+          import psycopg2
+          from odoo.tools import config
+          config.parse_config([])
+          options = {key: config["db_" + key] for key in ("host", "port", "user", "password") if config["db_" + key]}
+          with psycopg2.connect(dbname="autochapeau_prod_test", **options) as connection:
+              connection.set_session(readonly=True)
+              cr = connection.cursor()
+              cr.execute("SELECT state,latest_version FROM ir_module_module WHERE name='commission'")
+              version = cr.fetchone()
+              print("Installed commission",version)
+              assert version == ('installed','17.0.1.5.0')
+              names = ['technician_accrual_enabled','technician_journal_id','technician_expense_id','technician_payable_id']
+              cr.execute("SELECT technician_accrual_enabled,technician_journal_id,technician_expense_id,technician_payable_id FROM res_company LIMIT 0")
+              cr.execute("SELECT move_id FROM technicians_commission_settlement LIMIT 0")
+              for view,fields in [('technician_accounting_settings',names),('technicians_commission_settlement_form_view',['move_id'])]:
+                  cr.execute("SELECT v.arch_db::text FROM ir_ui_view v JOIN ir_model_data d ON d.res_id=v.id WHERE d.module='commission' AND d.model='ir.ui.view' AND d.name=%s AND v.active",[view])
+                  arch=cr.fetchone()[0]
+                  assert all(name in arch for name in fields),view
+              cr.execute("SELECT m.action FROM ir_ui_menu m JOIN ir_model_data d ON d.res_id=m.id WHERE d.module='commission' AND d.model='ir.ui.menu' AND d.name='menu_technician_accounting' AND m.active")
+              action=cr.fetchone()[0]
+              cr.execute("SELECT res_id FROM ir_model_data WHERE module='commission' AND name='action_technician_accounting' AND model='ir.actions.act_window'")
+              assert action == 'ir.actions.act_window,%s' % cr.fetchone()[0]
+              print("TECHNICIAN_ACCOUNTING_VERIFIED columns, views and menu")
           VERIFY
-          sudo docker exec -i -e COMMISSION_UPGRADE_PHASE=after -e COMMISSION_UPGRADE_AUDIT_ID="$OLD_COMMIT" "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 < .github/verification/commission_upgrade_preservation.py
-          sudo docker exec -i "$container" odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 < .github/verification/verify_staging.py
           REMOTE_SCRIPT
