@@ -1,0 +1,68 @@
+name: Verify invoice warranty for S68460 on TEST
+
+on:
+  push:
+    branches: [codex/invoice-warranty-test-release]
+    paths:
+      - .github/workflows/invoice-warranty-test-verify.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - name: Verify the installed invoice warranty for S68460
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/test_release_key
+          for attempt in 1 2 3; do
+            if ssh-keyscan -T 8 -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts; then break; fi
+            sleep 3
+          done
+          test -s ~/.ssh/known_hosts
+
+          ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            -i ~/.ssh/test_release_key -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- $GITHUB_SHA" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          cd /home/admin/custom_addons
+          database=autochapeau_prod_test
+          service=autochapeau_staging_odoo_odoo
+          git fetch --no-tags https://github.com/autochapeau/autochapeau-test_staging.git codex/invoice-warranty-test-release
+          test "$(git rev-parse FETCH_HEAD)" = "$1"
+          git diff --quiet HEAD "$1" -- account_invoice_sale_warranty
+          git diff --quiet -- account_invoice_sale_warranty
+          smoke=$(mktemp)
+          log=$(mktemp)
+          git show "$1:.github/verification/invoice_warranty_test.py" > "$smoke"
+          for attempt in 1 2 3 4 5 6; do
+            container=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | sed -n '1p')
+            test -n "$container"
+            if sudo -n docker exec -i -e VERIFY_INVOICE_WARRANTY_PDF=1 "$container" \
+              odoo shell -d "$database" --no-http --max-cron-threads=0 < "$smoke" > "$log" 2>&1; then
+              grep '^TEST_INVOICE_WARRANTY_' "$log"
+              grep -q '^TEST_INVOICE_WARRANTY_PDF_OK ' "$log"
+              exit 0
+            fi
+            grep '^TEST_INVOICE_WARRANTY_' "$log" || true
+            tail -45 "$log"
+            grep -qE 'LockNotAvailable|SerializationFailure' "$log" || exit 1
+            sleep 20
+          done
+          exit 1
+          REMOTE
