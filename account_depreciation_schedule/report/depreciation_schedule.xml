@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="paperformat_depreciation_schedule" model="report.paperformat">
+        <field name="name">Depreciation Schedule Landscape</field>
+        <field name="format">A3</field>
+        <field name="orientation">Landscape</field>
+        <field name="margin_left">8</field>
+        <field name="margin_right">8</field>
+    </record>
+
+    <record id="action_schedule_html" model="ir.actions.report">
+        <field name="name">Depreciation Schedule</field>
+        <field name="model">account.depreciation.schedule</field>
+        <field name="report_type">qweb-html</field>
+        <field name="report_name">account_depreciation_schedule.schedule_document</field>
+        <field name="paperformat_id" ref="paperformat_depreciation_schedule" />
+    </record>
+    <record id="action_schedule_pdf" model="ir.actions.report">
+        <field name="name">Depreciation Schedule</field>
+        <field name="model">account.depreciation.schedule</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">account_depreciation_schedule.schedule_document</field>
+        <field name="paperformat_id" ref="paperformat_depreciation_schedule" />
+    </record>
+    <record id="action_schedule_xlsx" model="ir.actions.report">
+        <field name="name">Depreciation Schedule</field>
+        <field name="model">account.depreciation.schedule</field>
+        <field name="report_type">xlsx</field>
+        <field name="report_name">account_depreciation_schedule.schedule_xlsx</field>
+    </record>
+
+    <template id="schedule_document">
+        <t t-call="web.html_container">
+            <t t-set="company" t-value="wizard.company_id" />
+            <t t-set="money_options" t-value="{'widget': 'monetary', 'display_currency': company.currency_id}" />
+            <t t-call="web.external_layout">
+                <div class="page">
+                    <h2>Depreciation Schedule</h2>
+                    <p>
+                        <span t-field="wizard.date_from" /> – <span t-field="wizard.date_to" />
+                        · <span t-field="company.currency_id.name" />
+                        · <span t-out="schedule['entry_scope']" />
+                    </p>
+                    <table class="table table-sm" style="font-size: 11px">
+                        <thead style="background-color: #e5eef3">
+                            <tr>
+                                <th rowspan="2">Asset Account / Asset</th>
+                                <th colspan="4" class="text-center">Characteristics</th>
+                                <th t-foreach="schedule['columns']" t-as="column"
+                                    t-att-colspan="len(column[1])" class="text-center">
+                                    <span t-out="column[0]" />
+                                </th>
+                            </tr>
+                            <tr>
+                                <th t-foreach="schedule['characteristics']" t-as="heading" t-out="heading" />
+                                <t t-foreach="schedule['columns']" t-as="column">
+                                    <th t-foreach="column[1]" t-as="heading" class="text-end" t-out="heading" />
+                                </t>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <t t-foreach="schedule['sections']" t-as="section">
+                                <tr class="fw-bold" style="background-color: #eef4f7">
+                                    <td colspan="5" t-out="section['name']" />
+                                    <td t-foreach="section['totals']" t-as="amount" class="text-end text-nowrap">
+                                        <span t-out="amount" t-options="money_options" />
+                                    </td>
+                                </tr>
+                                <tr t-foreach="section['rows']" t-as="row">
+                                    <t t-set="asset" t-value="row['asset']" />
+                                    <td>
+                                        <a t-if="report_type == 'html'" target="_blank"
+                                           t-att-href="'/web#id=%s&amp;model=account.asset&amp;view_type=form' % asset.id"
+                                           t-out="asset.display_name" />
+                                        <span t-else="" t-out="asset.display_name" />
+                                    </td>
+                                    <td class="text-nowrap"><span t-field="asset.date_start" /></td>
+                                    <td class="text-nowrap">
+                                        <span t-if="row['first_depr']" t-out="row['first_depr']" t-options="{'widget': 'date'}" />
+                                    </td>
+                                    <td t-out="row['method']" />
+                                    <td class="text-end text-nowrap">
+                                        <span t-if="row['rate'] is not None"><t t-out="'%.2f' % (row['rate'] * 100)" />%</span>
+                                    </td>
+                                    <td t-foreach="row['amounts']" t-as="amount" class="text-end text-nowrap">
+                                        <span t-out="amount" t-options="money_options" />
+                                    </td>
+                                </tr>
+                            </t>
+                            <tr t-if="not schedule['sections']">
+                                <td colspan="14">No assets match the selected period and filters.</td>
+                            </tr>
+                            <tr class="fw-bold" style="background-color: #e5eef3">
+                                <td colspan="5">Total</td>
+                                <td t-foreach="schedule['totals']" t-as="amount" class="text-end text-nowrap">
+                                    <span t-out="amount" t-options="money_options" />
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </t>
+        </t>
+    </template>
+</odoo>
