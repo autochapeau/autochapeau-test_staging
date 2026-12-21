@@ -8,3 +8,4 @@ from . import management
 from . import monthly_accounting
 from . import discount_policy
 from . import fixed_commission
+from . import sale_commission_save

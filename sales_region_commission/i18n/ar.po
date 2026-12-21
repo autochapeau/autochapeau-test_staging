@@ -1,0 +1,46 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ar\n"
+
+#. module: sales_region_commission
+#. odoo-javascript
+#: code:addons/sales_region_commission/static/src/sale_commission_save.js:0
+msgid "Your net commission this month"
+msgstr "صافي عمولتك هذا الشهر"
+
+#. module: sales_region_commission
+#. odoo-javascript
+#: code:addons/sales_region_commission/static/src/sale_commission_save.js:0
+msgid "Continue saving"
+msgstr "متابعة الحفظ"
+
+#. module: sales_region_commission
+#. odoo-javascript
+#: code:addons/sales_region_commission/static/src/sale_commission_save.js:0
+msgid "Back to editing"
+msgstr "الرجوع للتعديل"
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "Net commission from posted invoices and credit notes · %s"
+msgstr "صافي العمولة من الفواتير والإشعارات الدائنة المرحّلة · %s"
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "Commission categories on this order: %s"
+msgstr "فئات عمولة المنتجات في الطلب: %s"
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "If a %s option suits your customer, consider offering it for a chance to earn more commission."
+msgstr "لو فيه خيار من فئة %s يناسب عميلك، جرّب تعرضه عليه علشان تزود فرصتك في عمولة أعلى."
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "If a higher category suits your customer, consider offering it for a chance to earn more commission."
+msgstr "لو فيه خيار من فئة أعلى يناسب عميلك، جرّب تعرضه عليه علشان تزود فرصتك في عمولة أعلى."
