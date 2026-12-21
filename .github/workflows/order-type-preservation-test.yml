@@ -1,0 +1,157 @@
+name: Release and verify sales order type changes on TEST
+
+on:
+  push:
+    branches: [codex/order-type-line-preservation]
+    paths: [.github/workflows/order-type-preservation-test.yml]
+
+permissions:
+  contents: read
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  test-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Back up TEST, restart with the sales fix, and verify line preservation
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          release=$(git rev-parse HEAD^)
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- "$release" "$GITHUB_RUN_ID" <<'REMOTE'
+          set -euo pipefail
+          release="$1"
+          run="$2"
+          service=autochapeau_staging_odoo_odoo
+          database=autochapeau_prod_test
+          cd /home/admin/custom_addons
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          git merge-base --is-ancestor "$release" FETCH_HEAD
+          git merge-base --is-ancestor HEAD "$release"
+          changes=$(git diff --name-only HEAD "$release")
+          unexpected=$(printf '%s\n' "$changes" |
+            grep -Ev '^$|^partner_management/(models/sale_order\.py|tests/__init__\.py|tests/test_order_type_change\.py)$' || test "$?" -eq 1)
+          if [ -n "$unexpected" ]; then
+            printf 'Additional commits are pending on the TEST checkout:\n%s\n' "$unexpected"
+            exit 1
+          fi
+          git diff --quiet HEAD -- partner_management/models/sale_order.py \
+            partner_management/tests/__init__.py partner_management/tests/test_order_type_change.py
+          get_container() {
+            sudo docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | head -1
+          }
+          old=$(get_container)
+          test -n "$old"
+
+          read -r -d '' audit <<'PY' || true
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+
+          from odoo import sql_db
+          from odoo.tools import config, exec_pg_environ, find_pg_tool
+
+          database, phase, run = sys.argv[1:]
+          assert database == 'autochapeau_prod_test' and run.isdecimal()
+          config.parse_config([])
+          data_dir = Path(config['data_dir'])
+          mounts = [line.split()[4].replace('\\040', ' ')
+                    for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+          assert any(m != '/' and (str(data_dir) == m or str(data_dir).startswith(m + '/'))
+                     for m in mounts), 'Backup requires a persistent TEST volume'
+          folder = data_dir / 'test-order-type-release-backups' / run
+          os.umask(0o077)
+          if phase == 'before':
+              folder.mkdir(parents=True, exist_ok=False)
+              with sql_db.db_connect(database).cursor() as cr:
+                  cr.execute('SELECT pg_database_size(current_database())')
+                  minimum_space, = cr.fetchone()
+              assert shutil.disk_usage(data_dir).free > minimum_space, 'Insufficient backup disk space'
+              archive = folder / 'database.dump'
+              subprocess.run([find_pg_tool('pg_dump'), '--format=custom', '--no-owner',
+                              '--file=' + str(archive), database], env=exec_pg_environ(), check=True)
+              subprocess.run([find_pg_tool('pg_restore'), '--list', str(archive)],
+                             stdout=subprocess.DEVNULL, check=True)
+              print(f'TEST_DATABASE_BACKUP_OK bytes={archive.stat().st_size}', flush=True)
+          with sql_db.db_connect(database).cursor() as cr:
+              cr.execute('SELECT id FROM sale_order ORDER BY id')
+              orders = [row[0] for row in cr.fetchall()]
+              cr.execute('SELECT id, order_id, product_id FROM sale_order_line ORDER BY id')
+              lines = {str(line): [order, product] for line, order, product in cr.fetchall()}
+          proof = folder / 'sales-before.json'
+          if phase == 'before':
+              proof.write_text(json.dumps({'orders': orders, 'lines': lines}))
+          else:
+              before = json.loads(proof.read_text())
+              missing_orders = set(before['orders']).difference(orders)
+              missing_lines = before['lines'].keys() - lines.keys()
+              changed = sum(lines.get(line) != value for line, value in before['lines'].items())
+              print(f'TEST_SALES_PRESERVATION orders={len(before["orders"])} lines={len(before["lines"])} '
+                    f'missing_orders={len(missing_orders)} missing_lines={len(missing_lines)} '
+                    f'changed_line_links_or_products={changed}', flush=True)
+              assert not missing_orders and not missing_lines and not changed
+          PY
+          printf '%s\n' "$audit" | sudo docker exec -i "$old" python3 - "$database" before "$run"
+
+          git merge --ff-only "$release"
+          sudo docker service update --detach=false --force "$service"
+          echo "TEST_SOURCE_COMMIT=$(git rev-parse HEAD)"
+          healthy=false
+          for attempt in $(seq 1 40); do
+            container=$(get_container)
+            if [ -n "$container" ] && [ "$container" != "$old" ] && sudo docker exec "$container" \
+              python3 -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=5).status == 200"; then
+              healthy=true
+              break
+            fi
+            sleep 3
+          done
+          test "$healthy" = true
+          echo TEST_HTTP_HEALTH_OK=true
+          printf '%s\n' "$audit" | sudo docker exec -i "$container" python3 - "$database" after "$run"
+
+          sudo docker exec -i "$container" odoo shell -d "$database" --no-http --max-cron-threads=0 <<'PY'
+          import importlib
+          import socket
+          from odoo import tools
+          from odoo.tests import loader
+
+          assert env.cr.dbname == 'autochapeau_prod_test'
+          importlib.import_module('odoo.addons.partner_management.tests.test_order_type_change')
+          tools.config['test_tags'] = '/partner_management:TestOrderTypeChange'
+          suite = loader.make_suite(['partner_management'], position='post_install')
+          assert suite.countTestCases() == 2
+          original_connect = socket.socket.connect
+
+          def no_network(*args, **kwargs):
+              raise RuntimeError('Sales regression tests cannot contact external services')
+
+          socket.socket.connect = no_network
+          try:
+              result = loader.run_suite(suite)
+          finally:
+              socket.socket.connect = original_connect
+              env.cr.rollback()
+          print(f'TEST_ORDER_TYPE_REGRESSION tests={result.testsRun} '
+                f'failures={result.failures_count} errors={result.errors_count}', flush=True)
+          assert result.testsRun == 2 and not result.failures_count and not result.errors_count
+          PY
+          printf '%s\n' "$audit" | sudo docker exec -i "$container" python3 - "$database" after "$run"
+          REMOTE
