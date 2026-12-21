@@ -1,0 +1,208 @@
+name: Release and verify commission save prompt on TEST
+
+on:
+  push:
+    branches: [codex/commission-save-test]
+    paths: [.github/workflows/commission-save-test.yml]
+
+permissions:
+  contents: read
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  test-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Back up TEST, restart with the sales fix, and verify line preservation
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          release=$(git log -1 --format=%H -- sales_region_commission/models/sale_commission_save.py)
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- "$release" "$GITHUB_RUN_ID" <<'REMOTE'
+          set -euo pipefail
+          release="$1"
+          run="$2"
+          service=autochapeau_staging_odoo_odoo
+          database=autochapeau_prod_test
+          cd /home/admin/custom_addons
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          git merge-base --is-ancestor "$release" FETCH_HEAD
+          git merge-base --is-ancestor HEAD "$release"
+          changes=$(git diff --name-only HEAD "$release")
+          unexpected=$(printf '%s\n' "$changes" |
+            grep -Ev '^$|^sales_region_commission/(__manifest__.py|models/__init__.py|models/sale_commission_save.py|static/src/sale_commission_save.js|i18n/ar.po)$' || test "$?" -eq 1)
+          test -z "$unexpected" || { echo "$unexpected"; exit 1; }
+          git diff --quiet HEAD -- sales_region_commission
+          get_container() {
+            sudo docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | head -1
+          }
+          old=$(get_container)
+          test -n "$old"
+
+          read -r -d '' audit <<'PY' || true
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+
+          from odoo import sql_db
+          from odoo.tools import config, exec_pg_environ, find_pg_tool
+
+          database, phase, run = sys.argv[1:]
+          assert database == 'autochapeau_prod_test' and run.isdecimal()
+          config.parse_config([])
+          data_dir = Path(config['data_dir'])
+          mounts = [line.split()[4].replace('\\040', ' ')
+                    for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+          assert any(m != '/' and (str(data_dir) == m or str(data_dir).startswith(m + '/'))
+                     for m in mounts), 'Backup requires a persistent TEST volume'
+          folder = data_dir / 'test-commission-save-backups' / run
+          os.umask(0o077)
+          if phase == 'before':
+              folder.mkdir(parents=True, exist_ok=False)
+              with sql_db.db_connect(database).cursor() as cr:
+                  cr.execute('SELECT pg_database_size(current_database())')
+                  minimum_space, = cr.fetchone()
+              assert shutil.disk_usage(data_dir).free > minimum_space, 'Insufficient backup disk space'
+              archive = folder / 'database.dump'
+              subprocess.run([find_pg_tool('pg_dump'), '--format=custom', '--no-owner',
+                              '--file=' + str(archive), database], env=exec_pg_environ(), check=True)
+              subprocess.run([find_pg_tool('pg_restore'), '--list', str(archive)],
+                             stdout=subprocess.DEVNULL, check=True)
+              print(f'TEST_DATABASE_BACKUP_OK bytes={archive.stat().st_size}', flush=True)
+          with sql_db.db_connect(database).cursor() as cr:
+              cr.execute('SELECT id FROM sale_order ORDER BY id')
+              orders = [row[0] for row in cr.fetchall()]
+              cr.execute('SELECT id, order_id, product_id FROM sale_order_line ORDER BY id')
+              lines = {str(line): [order, product] for line, order, product in cr.fetchall()}
+          proof = folder / 'sales-before.json'
+          if phase == 'before':
+              proof.write_text(json.dumps({'orders': orders, 'lines': lines}))
+          else:
+              before = json.loads(proof.read_text())
+              missing_orders = set(before['orders']).difference(orders)
+              missing_lines = before['lines'].keys() - lines.keys()
+              changed = sum(lines.get(line) != value for line, value in before['lines'].items())
+              print(f'TEST_SALES_PRESERVATION orders={len(before["orders"])} lines={len(before["lines"])} '
+                    f'missing_orders={len(missing_orders)} missing_lines={len(missing_lines)} '
+                    f'changed_line_links_or_products={changed}', flush=True)
+              assert not missing_orders and not missing_lines and not changed
+          PY
+          if [ "$(git rev-parse HEAD)" != "$release" ]; then
+            printf '%s\n' "$audit" | sudo docker exec -i "$old" python3 - "$database" before "$run"
+            git merge --ff-only "$release"
+            sudo docker service update --detach=false --force "$service"
+          else
+            run=""
+            old=""
+          fi
+          echo "TEST_SOURCE_COMMIT=$(git rev-parse HEAD)"
+          healthy=false
+          for attempt in $(seq 1 40); do
+            container=$(get_container)
+            if [ -n "$container" ] && [ "$container" != "$old" ] && sudo docker exec "$container" \
+              python3 -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=5).status == 200"; then
+              healthy=true
+              break
+            fi
+            sleep 3
+          done
+          test "$healthy" = true
+          echo TEST_HTTP_HEALTH_OK=true
+          if [ -n "$run" ]; then
+            printf '%s\n' "$audit" | sudo docker exec -i "$container" python3 - "$database" after "$run"
+          fi
+
+          sudo docker exec -i "$container" python3 - "$database" <<'PY'
+          import importlib
+          import socket
+          import sys
+          import threading
+
+          import odoo
+          from odoo import tools
+          from odoo.modules.module import initialize_sys_path
+          from odoo.tests import loader
+
+          database = sys.argv[1]
+          assert database == 'autochapeau_prod_test'
+          tools.config.parse_config(['-d', database, '--no-http', '--max-cron-threads=0'])
+          initialize_sys_path()
+
+          # The serving process already built this metadata. Refreshing it in
+          # a second registry can lock the live TEST service's groups view.
+          from odoo.addons.access_roles.models.button_registry import ButtonRegistry
+          from odoo.addons.access_roles.models.filter_registry import FilterRegistry
+          from odoo.addons.access_roles.models.groupby_registry import GroupByRegistry
+          from odoo.addons.access_roles.models.res_groups import ResGroups
+          from odoo.addons.access_roles.models.tab_registry import TabRegistry
+
+          ResGroups._update_role_groups_view = lambda self: None
+          ButtonRegistry.get_all_buttons = lambda self: None
+          FilterRegistry.get_all_filters = lambda self: None
+          GroupByRegistry.get_all_groupby = lambda self: None
+          TabRegistry.get_all_tabs = lambda self: None
+          threading.current_thread().dbname = database
+          odoo.registry(database)
+
+          from odoo import api, fields, SUPERUSER_ID
+          from odoo.tools import format_amount
+          from pathlib import Path
+          from urllib.request import urlopen
+          with odoo.registry(database).cursor() as cr:
+              env = api.Environment(cr, SUPERUSER_ID, {})
+              assert env['ir.module.module'].search([('name','=','sales_region_commission')]).state == 'installed'
+              assets = env['ir.asset']._get_asset_paths('web.assets_web', {})
+              assert any('sales_region_commission/static/src/sale_commission_save.js' in str(path) for path in assets)
+              print('TEST_BACKEND_ASSET_OK', flush=True)
+              product = env['product.product'].search([('detailed_type','=','service'),('commission_category_id','!=',False)],limit=1)
+              assert product, 'Missing categorized services'
+              users = env.ref('sales_region_commission.group_user').users.filtered(lambda u: u.active and not u.share)
+              print('TEST_COMMISSION_USERS',len(users),flush=True)
+              assert users
+              tested=0
+              for user in users[:10]:
+                  company=user.company_id
+                  orders=env['sale.order'].with_user(user).with_context(allowed_company_ids=company.ids,lang='en_US')
+                  result=orders.get_commission_save_summary(company.id,product.ids,False,[])
+                  if not result:
+                      continue
+                  assert product.commission_category_id.name in result
+                  assert not orders.get_commission_save_summary(company.id,[],False,[])
+                  today=fields.Date.context_today(orders)
+                  cr.execute('''SELECT e.category_name,sum(e.amount) FROM sales_commission_entry e
+                      JOIN account_move m ON m.id=e.move_id WHERE m.state='posted'
+                      AND m.move_type IN ('out_invoice','out_refund') AND e.entry_kind='sale'
+                      AND e.status='earned' AND e.company_id=%s AND e.user_id=%s AND e.date BETWEEN %s AND %s
+                      GROUP BY e.category_name''',(company.id,user.id,today.replace(day=1),today))
+                  totals=dict(cr.fetchall())
+                  for category in env['commission.category'].search([]):
+                      value=format_amount(orders.env,float(totals.get(category.name) or 0),company.currency_id)
+                      assert (category.name+' — '+value) in result
+                  tested+=1
+              assert tested
+              print('TEST_SUMMARY_SQL_MATCH users=',tested,flush=True)
+              line=env['sale.order.line'].search([('product_id','=',product.id),('is_downpayment','=',False)],limit=1)
+              if line:
+                  order=env['sale.order'].with_company(line.company_id)
+                  assert order.get_commission_save_summary(line.company_id.id,[],line.order_id.id,line.ids)
+                  print('TEST_EXISTING_LINE_OK',flush=True)
+              cr.rollback()
+          PY
+          REMOTE
