@@ -221,10 +221,6 @@ class SaleOrder(models.Model):
                     raise UserError(_(
                         "You cannot change the pricelist on a sub sale order."
                     ))
-        if "vehicle_id" in vals or "order_type" in vals:
-            for order in self:
-                if order._must_clear_lines_on_header_change(vals) and order.order_line:
-                    order.order_line.unlink()
         return super().write(vals)
 
     @api.constrains("order_line", "vehicle_id", "order_type")
@@ -237,14 +233,16 @@ class SaleOrder(models.Model):
                     "Select the order type and car before adding order lines."
                 ))
 
+    @api.constrains("vehicle_id")
+    def _check_order_lines_match_vehicle(self):
+        for order in self.filtered("vehicle_id"):
+            order.order_line._check_product_matches_vehicle_size()
+            order.order_line._check_single_quantity()
+
     @api.onchange("partner_id")
     def _onchange_partner_id_reset_vehicle(self):
         self._reset_vehicle_if_invalid()
         self._reset_contract_agency_salesperson()
-
-    @api.onchange("vehicle_id")
-    def _onchange_vehicle_id_clear_lines(self):
-        self._clear_order_lines()
 
     @api.onchange("order_type")
     def _onchange_order_type_reset_vehicle(self):
@@ -258,7 +256,6 @@ class SaleOrder(models.Model):
                 self.agency_salesperson_id = False
         else:
             self._reset_contract_agency_salesperson()
-        self._clear_order_lines()
         self._reset_vehicle_if_invalid()
 
     def _reset_contract_agency_salesperson(self):
@@ -325,24 +322,6 @@ class SaleOrder(models.Model):
         owner = self._vehicle_owner_partner()
         if self.vehicle_id and self.vehicle_id.partner_id != owner:
             self.vehicle_id = False
-
-    def _clear_order_lines(self):
-        if self.order_line:
-            self.order_line = [(5, 0, 0)]
-
-    def _must_clear_lines_on_header_change(self, vals):
-        """Drop order lines when car or order type changes on draft orders."""
-        self.ensure_one()
-        if self.state not in ("draft", "sent"):
-            return False
-        if "vehicle_id" in vals:
-            new_vehicle_id = vals.get("vehicle_id") or False
-            current_vehicle_id = self.vehicle_id.id if self.vehicle_id else False
-            if new_vehicle_id != current_vehicle_id:
-                return True
-        if "order_type" in vals and vals["order_type"] != self.order_type:
-            return True
-        return False
 
     def action_create_appointment(self):
         """Open an appointment linked to this order, without creating duplicates."""
