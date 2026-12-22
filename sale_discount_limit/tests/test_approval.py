@@ -70,7 +70,11 @@ class TestApproval(TransactionCase):
             order.action_confirm()
         order.action_restart_discount()
         order.with_user(self.people["branch"]).action_approve_discount()
-        order.order_line.product_uom_qty = 2
+        if self.extra.get("vehicle_id"):
+            # Car orders only allow a single unit of each service.
+            order.order_line.discount = 19
+        else:
+            order.order_line.product_uom_qty = 2
         self.assertEqual(order.discount_step, "branch")
         self.assertTrue(any("Review price" in msg.body for msg in order.message_ids))
 
