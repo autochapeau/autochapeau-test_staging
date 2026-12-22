@@ -10,27 +10,24 @@ class ResUsers(models.Model):
     )
 
     sale_max_discount_percent = fields.Float(
-        string="Max Sale Discount (%)",
-        compute="_compute_sale_max_discount_percent",
-        help="Highest max discount configured for this user. 0 means no discount allowed.",
+        string="Max Sale Discount (%)", compute="_compute_sale_max_discount_percent",
     )
 
     @api.depends_context("company")
+    @api.depends("crm_team_member_ids.active", "crm_team_ids.discount_level")
     def _compute_sale_max_discount_percent(self):
         for user in self:
             user.sale_max_discount_percent = user._get_max_sale_discount_percent()
 
+    def _discount_teams(self, company):
+        return self.sudo().with_context(active_test=True).crm_team_ids.filtered(
+            lambda t: t.active and t.discount_level and (not t.company_id or t.company_id == company)
+        )
+
     def _get_max_sale_discount_percent(self):
-        """Return the highest active discount limit for this user (0 if none)."""
         self.ensure_one()
-        domain = [
-            ("active", "=", True),
-            ("user_ids", "in", self.id),
-            "|",
-            ("company_id", "=", False),
-            ("company_id", "=", self.env.company.id),
-        ]
-        rules = self.env["sale.discount.limit"].sudo().search(domain)
-        if not rules:
-            return 0.0
-        return max(rules.mapped("max_discount_percent") or [0.0])
+        levels, legacy = self.env["sale.discount.limit"]._rules_for(self.env.company)
+        if levels:
+            team = self._discount_teams(self.env.company)[:1]
+            return levels.get(team.discount_level, 0.0)
+        return max(legacy.filtered(lambda r: self in r.user_ids).mapped("max_discount_percent"), default=0.0)

@@ -2,7 +2,8 @@ from odoo import api, models
 from odoo.tools import float_compare
 
 
-_DISCOUNT_LIMIT_WATCHED = ("discount", "price_unit", "product_id", "product_uom_qty")
+_DISCOUNT_LIMIT_WATCHED = ("discount", "price_unit", "product_id", "product_uom_qty", "product_uom", "order_id",
+                           "display_type", "is_loyalty_redeem_line")
 
 
 class SaleOrderLine(models.Model):
@@ -31,32 +32,25 @@ class SaleOrderLine(models.Model):
         self.ensure_one()
         return (self.price_unit or 0.0) * (self.product_uom_qty or 0.0)
 
-    def _discount_limit_reset_order_approval(self):
-        orders = self.mapped("order_id").filtered(
-            lambda order: order.state in ("draft", "sent")
-        )
-        orders._reset_discount_approval()
 
     @api.model_create_multi
     def create(self, vals_list):
         lines = super().create(vals_list)
-        if any(
-            any(field in vals for field in _DISCOUNT_LIMIT_WATCHED)
-            for vals in vals_list
-        ):
-            lines._discount_limit_reset_order_approval()
+        lines.order_id._reset_discount_approval()
         return lines
 
     def write(self, vals):
-        res = super().write(vals)
-        if any(field in vals for field in _DISCOUNT_LIMIT_WATCHED):
-            self._discount_limit_reset_order_approval()
-        return res
+        if not set(vals).intersection(_DISCOUNT_LIMIT_WATCHED):
+            return super().write(vals)
+        orders = self.order_id
+        orders._discount_lock()
+        result = super().write(vals)
+        (orders | self.order_id)._reset_discount_approval()
+        return result
 
     def unlink(self):
-        orders = self.mapped("order_id").filtered(
-            lambda order: order.state in ("draft", "sent")
-        )
-        res = super().unlink()
+        orders = self.order_id
+        orders._discount_lock()
+        result = super().unlink()
         orders._reset_discount_approval()
-        return res
+        return result

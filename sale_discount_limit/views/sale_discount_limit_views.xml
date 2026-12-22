@@ -5,8 +5,9 @@
         <field name="model">sale.discount.limit</field>
         <field name="arch" type="xml">
             <tree editable="bottom">
+                <field name="discount_level"/>
                 <field name="name"/>
-                <field name="user_ids" widget="many2many_tags" options="{'no_create': True}" domain="[('share', '=', False)]"/>
+                <field name="user_ids" invisible="discount_level" widget="many2many_tags" options="{'no_create': True}" domain="[('share', '=', False)]"/>
                 <field name="max_discount_percent"/>
                 <field name="company_id" groups="base.group_multi_company"/>
                 <field name="active" column_invisible="1"/>
@@ -28,6 +29,7 @@
                     </div>
                     <group>
                         <group>
+                            <field name="discount_level"/>
                             <field name="max_discount_percent"/>
                             <field name="active"/>
                         </group>
@@ -35,7 +37,7 @@
                             <field name="company_id" groups="base.group_multi_company"/>
                         </group>
                     </group>
-                    <group string="Users">
+                    <group string="Legacy Users" invisible="discount_level">
                         <field name="user_ids" nolabel="1" widget="many2many_tags"
                                domain="[('share', '=', False)]"
                                options="{'no_create': True}"/>
@@ -50,6 +52,7 @@
         <field name="model">sale.discount.limit</field>
         <field name="arch" type="xml">
             <search>
+                <field name="discount_level"/>
                 <field name="name"/>
                 <field name="user_ids"/>
                 <filter name="inactive" string="Archived" domain="[('active', '=', False)]"/>
@@ -63,13 +66,7 @@
         <field name="view_mode">tree,form</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
-                Create a discount limit for one or more users.
-            </p>
-            <p>
-                Users without a rule have a 0% limit.
-                If a user is in several rules, the highest percentage is used.
-                Discounts above the salesperson limit can be entered, but
-                confirmation requires approval from the assigned sales team leader.
+                Set one limit per Type Level and assign levels to sales teams. Once a level is active, team membership replaces legacy user limits for that company.
             </p>
         </field>
     </record>
