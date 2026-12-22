@@ -1,0 +1,201 @@
+name: Release and verify discount approvals on TEST
+
+on:
+  push:
+    branches: [codex/discount-approval-test]
+    paths: [.github/workflows/discount-approval-test.yml]
+
+permissions:
+  contents: read
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  test-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Back up TEST, restart with the sales fix, and verify line preservation
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          release=$(git log -1 --format=%H -- sale_discount_limit/models/sale_order.py)
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- "$release" "$GITHUB_RUN_ID" <<'REMOTE'
+          set -euo pipefail
+          release="$1"
+          run="$2"
+          service=autochapeau_staging_odoo_odoo
+          database=autochapeau_prod_test
+          cd /home/admin/custom_addons
+          git fetch https://github.com/autochapeau/autochapeau-test_staging.git main
+          git merge-base --is-ancestor "$release" FETCH_HEAD
+          git merge-base --is-ancestor HEAD "$release"
+          changes=$(git diff --name-only HEAD "$release")
+          unexpected=$(printf '%s\n' "$changes" |
+            grep -Ev '^$|^sale_discount_limit/' || test "$?" -eq 1)
+          test -z "$unexpected" || { echo "$unexpected"; exit 1; }
+          git diff --quiet HEAD -- sale_discount_limit
+          get_container() {
+            sudo docker ps --filter "label=com.docker.swarm.service.name=$service" --format '{{.ID}}' | head -1
+          }
+          old=$(get_container)
+          test -n "$old"
+
+          read -r -d '' audit <<'PY' || true
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+
+          from odoo import sql_db
+          from odoo.tools import config, exec_pg_environ, find_pg_tool
+
+          database, phase, run = sys.argv[1:]
+          assert database == 'autochapeau_prod_test' and run.isdecimal()
+          config.parse_config([])
+          data_dir = Path(config['data_dir'])
+          mounts = [line.split()[4].replace('\\040', ' ')
+                    for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+          assert any(m != '/' and (str(data_dir) == m or str(data_dir).startswith(m + '/'))
+                     for m in mounts), 'Backup requires a persistent TEST volume'
+          folder = data_dir / 'test-discount-approval-backups' / run
+          os.umask(0o077)
+          if phase == 'before':
+              folder.mkdir(parents=True, exist_ok=False)
+              with sql_db.db_connect(database).cursor() as cr:
+                  cr.execute('SELECT pg_database_size(current_database())')
+                  minimum_space, = cr.fetchone()
+              assert shutil.disk_usage(data_dir).free > minimum_space, 'Insufficient backup disk space'
+              archive = folder / 'database.dump'
+              subprocess.run([find_pg_tool('pg_dump'), '--format=custom', '--no-owner',
+                              '--file=' + str(archive), database], env=exec_pg_environ(), check=True)
+              subprocess.run([find_pg_tool('pg_restore'), '--list', str(archive)],
+                             stdout=subprocess.DEVNULL, check=True)
+              print(f'TEST_DATABASE_BACKUP_OK bytes={archive.stat().st_size}', flush=True)
+          with sql_db.db_connect(database).cursor() as cr:
+              cr.execute('SELECT id FROM sale_order ORDER BY id')
+              orders = [row[0] for row in cr.fetchall()]
+              cr.execute('SELECT id, order_id, product_id FROM sale_order_line ORDER BY id')
+              lines = {str(line): [order, product] for line, order, product in cr.fetchall()}
+          proof = folder / 'sales-before.json'
+          if phase == 'before':
+              proof.write_text(json.dumps({'orders': orders, 'lines': lines}))
+          else:
+              before = json.loads(proof.read_text())
+              missing_orders = set(before['orders']).difference(orders)
+              missing_lines = before['lines'].keys() - lines.keys()
+              changed = sum(lines.get(line) != value for line, value in before['lines'].items())
+              print(f'TEST_SALES_PRESERVATION orders={len(before["orders"])} lines={len(before["lines"])} '
+                    f'missing_orders={len(missing_orders)} missing_lines={len(missing_lines)} '
+                    f'changed_line_links_or_products={changed}', flush=True)
+              assert not missing_orders and not missing_lines and not changed
+          PY
+          if [ "$(git rev-parse HEAD)" != "$release" ]; then
+            printf '%s\n' "$audit" | sudo docker exec -i "$old" python3 - "$database" before "$run"
+            git merge --ff-only "$release"
+            sudo docker exec "$old" odoo -d "$database" -u sale_discount_limit --stop-after-init --no-http --max-cron-threads=0
+            echo TEST_DISCOUNT_UPGRADE_OK=true
+            sudo docker service update --detach=false --force "$service"
+          else
+            run=""
+            old=""
+          fi
+          echo "TEST_SOURCE_COMMIT=$(git rev-parse HEAD)"
+          healthy=false
+          for attempt in $(seq 1 40); do
+            container=$(get_container)
+            if [ -n "$container" ] && [ "$container" != "$old" ] && sudo docker exec "$container" \
+              python3 -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8069/web/health', timeout=5).status == 200"; then
+              healthy=true
+              break
+            fi
+            sleep 3
+          done
+          test "$healthy" = true
+          echo TEST_HTTP_HEALTH_OK=true
+          if [ -n "$run" ]; then
+            printf '%s\n' "$audit" | sudo docker exec -i "$container" python3 - "$database" after "$run"
+          fi
+
+          sudo docker exec -i "$container" python3 - "$database" <<'PY'
+          import importlib
+          import socket
+          import sys
+          import threading
+
+          import odoo
+          from odoo import tools
+          from odoo.modules.module import initialize_sys_path
+          from odoo.tests import loader
+
+          database = sys.argv[1]
+          assert database == 'autochapeau_prod_test'
+          tools.config.parse_config(['-d', database, '--no-http', '--max-cron-threads=0'])
+          initialize_sys_path()
+
+          # The serving process already built this metadata. Refreshing it in
+          # a second registry can lock the live TEST service's groups view.
+          from odoo.addons.access_roles.models.button_registry import ButtonRegistry
+          from odoo.addons.access_roles.models.filter_registry import FilterRegistry
+          from odoo.addons.access_roles.models.groupby_registry import GroupByRegistry
+          from odoo.addons.access_roles.models.res_groups import ResGroups
+          from odoo.addons.access_roles.models.tab_registry import TabRegistry
+
+          ResGroups._update_role_groups_view = lambda self: None
+          ButtonRegistry.get_all_buttons = lambda self: None
+          FilterRegistry.get_all_filters = lambda self: None
+          GroupByRegistry.get_all_groupby = lambda self: None
+          TabRegistry.get_all_tabs = lambda self: None
+          threading.current_thread().dbname = database
+          odoo.registry(database)
+
+          from odoo import api, fields, SUPERUSER_ID
+          from lxml import etree
+          from odoo.tests.suite import OdooSuite
+          from odoo.addons.sale_discount_limit.tests.test_approval import TestApproval
+          with odoo.registry(database).cursor() as cr:
+              env = api.Environment(cr, SUPERUSER_ID, {})
+              module = env['ir.module.module'].search([('name','=','sale_discount_limit')])
+              print('TEST_DISCOUNT_MODULE',module.state,module.latest_version,flush=True)
+              assert module.state == 'installed' and module.latest_version == '17.0.2.0.0'
+              for model, xmlid, required in (
+                  ('sale.discount.limit', 'sale_discount_limit.sale_discount_limit_view_form', ['discount_level']),
+                  ('crm.team', 'sales_team.crm_team_view_form', ['discount_level','discount_branch_id','discount_region_id','discount_director_id']),
+                  ('sale.order','sale.view_order_form',['discount_history','discount_confirm_blocked','discount_approved']),
+              ):
+                  view = env[model].get_view(env.ref(xmlid).id,'form')
+                  tree = etree.fromstring(view['arch'])
+                  assert all(tree.xpath("//field[@name='%s']"%f) for f in required), model
+                  if model=='sale.order':
+                      assert len(tree.xpath("//button[@name='action_confirm'][contains(@invisible,'discount_confirm_blocked')]")) >= 2
+                      assert len(tree.xpath("//button[@name='action_approve_discount']")) >= 4
+              print('TEST_DISCOUNT_VIEWS_OK',flush=True)
+              print('TEST_CONFIG_COUNTS levels=%s teams=%s' % (env['sale.discount.limit'].search_count([('discount_level','!=',False)]),env['crm.team'].search_count([('discount_level','!=',False)])),flush=True)
+              cr.rollback()
+          def offline(*args, **kwargs):
+              raise RuntimeError('Outbound connections are disabled during rollback-only tests')
+          original = socket.socket.connect
+          try:
+              socket.socket.connect = offline
+              suite = OdooSuite([TestApproval('test_'+case) for case in ('boundaries','rejection_and_edits','guards','amount_and_final_edit','activity_reassignment')])
+              result = loader.run_suite(suite)
+              print('TEST_DISCOUNT_QA',result.testsRun,result.failures_count,result.errors_count,result.skipped,flush=True)
+              assert result.testsRun == 5 and not (result.errors_count or result.failures_count or result.skipped)
+          finally:
+              socket.socket.connect = original
+          PY
+          REMOTE
