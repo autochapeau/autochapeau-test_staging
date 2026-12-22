@@ -7,9 +7,10 @@
             <xpath expr="//notebook" position="before">
                 <group string="Discount Approvals" col="4">
                     <field name="discount_level"/>
-                    <field name="discount_branch_id" options="{'no_create': True}"/>
-                    <field name="discount_region_id" options="{'no_create': True}"/>
-                    <field name="discount_director_id" options="{'no_create': True}"/>
+                    <field name="discount_by_salesperson" invisible="discount_level != 'rep'"/>
+                    <field name="discount_branch_id" invisible="discount_level == 'rep' and discount_by_salesperson" options="{'no_create': True}"/>
+                    <field name="discount_region_id" invisible="discount_level == 'rep' and discount_by_salesperson" options="{'no_create': True}"/>
+                    <field name="discount_director_id" invisible="discount_level == 'rep' and discount_by_salesperson" options="{'no_create': True}"/>
                 </group>
             </xpath>
         </field>
