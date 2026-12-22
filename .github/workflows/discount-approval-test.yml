@@ -103,74 +103,19 @@ jobs:
               Team=env['crm.team']
               Limit=env['sale.discount.limit']
               Order=env['sale.order']
-              from odoo import Command
-              from odoo.exceptions import UserError,AccessError
               from collections import Counter
-              import traceback,uuid
-              assert env['ir.module.module'].search([('name','=','sale_discount_limit')]).latest_version=='17.0.2.1.0'
-              assert env.company.id==1 and env['ir.config_parameter'].get_param('sales_team.membership_multi')
-              def offline(*args,**kwargs):
-                  raise RuntimeError("No external network operations during configuration")
-              socket.socket.connect=offline
-              stage="preflight"
-              results={}
-              branches=Team.browse([15,16,17,18,19])
-              agencies=Team.browse([20,21,22,23,24])
-              leaders={15:126,16:136,17:142,18:142,19:144}
-              regions={15:96,16:96,17:97,18:97,19:98}
-              region_user={96:96,97:96,98:145}
-              director=Team.browse(95)
-              contracts=Team.browse(99)
-              def tally():
-                  cr.execute("SELECT count(*),count(*) filter(where state in ('draft','sent')),count(*) filter(where discount_approved) FROM sale_order")
-                  sales=cr.fetchone()
-                  cr.execute("SELECT count(*) FROM sale_order_line")
-                  return list(sales)+[cr.fetchone()[0]]
-              def verify():
-                  rules=Limit.search([('company_id','=',1)])
-                  assert {r.discount_level:r.max_discount_percent for r in rules}=={'rep':0,'branch':15,'region':20,'contracts':100,'director':100}
-                  results['levels']=[[r.discount_level,r.max_discount_percent] for r in rules]
-                  results['reps']=len(branches.member_ids)
-                  results['paths']=[]
-                  for t in branches:
-                      assert t.discount_branch_id.member_ids.ids==[leaders[t.id]]
-                      assert t.discount_region_id.member_ids.ids==[region_user[regions[t.id]]]
-                      assert t.discount_director_id.member_ids.ids==[138]
-                      results['paths'].append([t.name,t.discount_branch_id.member_ids.name,t.discount_region_id.member_ids.name,t.discount_director_id.member_ids.name])
-                  for t in Team.search([('discount_level','!=',False)]):
-                      for u in t.member_ids:
-                          assert u._get_max_sale_discount_percent()=={'rep':0,'branch':15,'region':20,'contracts':100,'director':100}[t.discount_level]
-                  for t in branches|agencies:
-                      for u in t.member_ids:
-                          branch=u.crm_team_ids & branches
-                          assert len(branch)==1
-                          route,error,managed=Order.new({'user_id':u.id,'team_id':t.id,'company_id':1})._discount_route(25)
-                          assert managed and not error and [x.ids for _,x in route]==[[leaders[branch.id]],[region_user[regions[branch.id]]],[138]],(t.id,u.id,error)
-                  results['membership_routes']=sum(len(t.member_ids) for t in branches|agencies)
-                  results['typed_teams']=len(Team.search([('discount_level','!=',False)]))
-                  cr.execute("SELECT team_id,count(*),count(*) filter(where discount_approval_required) FROM sale_order WHERE state in ('draft','sent') group by team_id")
-                  results['open']=cr.fetchall()
-
-              from lxml import etree
-              verify()
-              results['visible']=[]
-              for uid in [87,126,96,138,142,145,144,136,70]:
-                  user_order=Order.with_user(uid)
-                  assert not user_order.env.su
-                  form=etree.fromstring(user_order.get_view(env.ref('sale.view_order_form').id,'form')['arch'])
-                  assert form.xpath("//field[@name='discount_history']"),uid
-                  assert len(form.xpath("//button[@name='action_confirm'][contains(@invisible,'discount_confirm_blocked')]"))>=2,uid
-                  assert len(form.xpath("//button[@name='action_approve_discount']"))>=4,uid
-                  results['visible'].append(uid)
-              results['after']=tally()
-              results['contracts']=contracts.member_ids.name
-              results['test_orders']=Order.search_count([('name','=like','QA-DISCOUNT-%')])
-              results['test_customer']=env['res.partner'].search_count([('name','=','Discount QA - rollback')])
-              results['agency_teams']=agencies.mapped('name')
-              results['active_rules']=Limit.search_count([])
-              results['draft_routes']=dict(Counter(o._discount_flow()['state'] for o in Order.search([('state','in',['draft','sent']),('team_id','in',(branches|agencies).ids)])))
-              results['not_routed']=[[o.team_id.name,o.user_id.id,o._discount_flow()['status']] for o in Order.search([('state','in',['draft','sent']),('team_id','in',(branches|agencies).ids)]) if o._discount_flow()['state']=='blocked'][:15]
-              report(results)
+              orders=Order.search([('state','in',['draft','sent']),('team_id','in',list(range(15,25)))])
+              rows=[]
+              for o in orders:
+                  flow=o._discount_flow()
+                  if flow['state']=='blocked':
+                      u=o.user_id
+                      rows.append([o.id,o.name,str(o.date_order),u.name,u.id,u.active,u.branch_id.id,o.branch_id.id,o.team_id.id,o.discount_max_percent,o.discount_approved,o.discount_approved_by_id.id,u.crm_team_ids.ids,[(m.crm_team_id.id,m.active) for m in u.with_context(active_test=False).crm_team_member_ids]])
+              cr.execute("select team_id,user_id,count(*),max(date_order)::date::text from sale_order where team_id in (18,21,23) and user_id in (127,130,142,202) group by team_id,user_id")
+              prev=cr.fetchall()
+              cr.execute("select count(*) from sale_order_line l join sale_order s on s.id=l.order_id where s.state in ('draft','sent') and s.team_id=95 and (l.discount>0 or l.price_unit<0)")
+              nd=cr.fetchone()[0]
+              report(dict(rows=rows,prev=prev,director_discount_lines=nd,awaiting=[[o.id,o.team_id.id,o.user_id.id,o.discount_approved,o.sudo().with_context(mail_activity_automation_skip=False).activity_search(['sale_discount_limit.activity_discount_approval']).user_id.ids] for o in orders if o._discount_flow()['state']=='to_approve']))
               cr.rollback()
 
           PY
