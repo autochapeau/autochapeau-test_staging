@@ -128,6 +128,12 @@ class SaleOrder(models.Model):
         if not exceeds(percent, levels[level]):
             return [], False, True
 
+        if level == "rep" and team.discount_by_salesperson:
+            branches = teams.filtered(lambda t: t.discount_level == "rep" and not t.discount_by_salesperson)
+            if len(branches) != 1:
+                return [], _("Assign the salesperson to exactly one branch for discount approvals."), True
+            team = branches
+
         start = STAGES.index(level) + 1 if level in STAGES else 0
         route = []
         previous = levels[level]

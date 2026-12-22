@@ -15,6 +15,10 @@ class CrmTeam(models.Model):
     _inherit = "crm.team"
 
     discount_level = fields.Selection(LEVELS, string="Type Level")
+    discount_by_salesperson = fields.Boolean(
+        string="Route by salesperson's branch",
+        help="Use the member's unique branch approval chain for cross-branch teams.",
+    )
     discount_branch_id = fields.Many2one("crm.team", string="Branch approval team",
                                          domain="[('discount_level', '=', 'branch')]")
     discount_region_id = fields.Many2one("crm.team", string="Regional approval team",
@@ -31,6 +35,7 @@ class CrmTeam(models.Model):
             return
         orders = self.env["sale.order"].sudo().search([
             ("state", "in", ["draft", "sent"]),
+            "|", ("team_id.discount_by_salesperson", "=", True),
             "|", "|", "|", ("team_id", "in", self.ids),
             ("team_id.discount_branch_id", "in", self.ids),
             ("team_id.discount_region_id", "in", self.ids),
@@ -42,7 +47,7 @@ class CrmTeam(models.Model):
 
     def write(self, vals):
         result = super().write(vals)
-        if {"discount_level", "discount_branch_id", "discount_region_id", "discount_director_id",
+        if {"discount_level", "discount_by_salesperson", "discount_branch_id", "discount_region_id", "discount_director_id",
                 "company_id", "active"}.intersection(vals):
             self._refresh_discount_orders()
         return result

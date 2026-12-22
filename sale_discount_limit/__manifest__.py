@@ -1,7 +1,7 @@
 {
     "name": "Sale Discount Limit",
     "summary": "Sale line discount limits with manager approval workflow",
-    "version": "17.0.2.0.0",
+    "version": "17.0.2.1.0",
     "author": "Wellknot",
     "category": "Sales",
     "depends": [

@@ -186,3 +186,25 @@ class TestApproval(TransactionCase):
                 "team_id": self.teams["rep"].id, "state": "sale",
                 "order_line": [Command.create({"product_id": self.product.id, "price_unit": 100, "discount": 25})],
             })
+
+    def test_cross_branch_approval(self):
+        self.env["ir.config_parameter"].sudo().set_param("sales_team.membership_multi", True)
+        agency = self.env["crm.team"].create({
+            "name": "Shared agency", "discount_level": "rep", "discount_by_salesperson": True,
+            "member_ids": [Command.set(self.people["rep"].ids)],
+        })
+        order = self.quote(25)
+        order.team_id = agency
+        self.assertEqual(order._discount_flow()["candidates"], self.people["branch"])
+        second = self.env["crm.team"].create({
+            "name": "Second branch", "discount_level": "rep",
+            "member_ids": [Command.set(self.people["rep"].ids)],
+        })
+        self.assertEqual(order._discount_flow()["state"], "blocked")
+        with self.assertRaises(UserError):
+            order.action_confirm()
+        second.member_ids = [Command.clear()]
+        for role in ("branch", "region", "director"):
+            order.with_user(self.people[role]).action_approve_discount()
+        order.action_confirm()
+        self.assertEqual(order.state, "sale")
