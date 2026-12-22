@@ -103,15 +103,13 @@ jobs:
               Team=env['crm.team']
               Limit=env['sale.discount.limit']
               Order=env['sale.order']
-              rules=env['ir.rule'].search([('model_id.model','in',['sale.order','sale.order.line'])])
-              ids=[72,87,94,126,136,142,144,96,145,138,127,143,146,132,149,70]
-              users=env['res.users'].browse(ids)
-              info={}
-              for u in users:
-                  ir=env['ir.rule'].with_user(u)
-                  info[u.id]=[str(ir._compute_domain('sale.order',mode=m))[:1400] for m in ('read','write')]
-              names=[(k,f.comodel_name) for k,f in users._fields.items() if any(w in k for w in ('team','branch','warehouse','role'))]
-              report(dict(scopes=info,fields=names,rules=[[r.id,r.name,r.model_id.model,r.domain_force[:360]] for r in rules if r.model_id.model=='sale.order']))
+              u=env['res.users'].browse(96)
+              role=u.access_role_id
+              rm=role.role_management_id
+              rules=rm.domain_ids
+              r=env['res.users'].search([('access_role_id.role_management_id','in',rm.ids)])
+              people=Team.browse([15,16,17,18,19]).member_ids
+              report(dict(role=role.ids,mgmt=rm.ids,users=r.ids,rg=[[d.id,d.domain_model_name,d.name[:200]] for d in rules if d.domain_model_name.startswith('sale.')],lines=str(env['ir.rule'].with_user(u)._compute_domain('sale.order.line')),members=[[m.id,m.branch_id.id,m.crm_team_ids.ids] for m in people],activity=env.ref('sale_discount_limit.activity_discount_approval').id,perm=env['ir.rule'].with_user(u)._compute_domain('sale.order',mode='unlink')))
               cr.rollback()
 
           PY
