@@ -20,18 +20,13 @@ class Tabby(http.Controller):
         check_required_data = check_params(data, required_keys)
         if check_required_data:
             return make_json_response(422, check_required_data)
-        sale_order = request.env["sale.order"]._find_partner_draft_cart(
-            request.env.user.partner_id, cart_id=data["cart_id"],
-        )
-        if not sale_order:
-            return make_json_response(422, {"message": "Invalid Order ID"})
         secret_key = request.env["ir.config_parameter"].sudo().get_param("tabby.secret_key")
         checkout_api_url = request.env["ir.config_parameter"].sudo().get_param("tabby.checkout_api_url")
         headers = {
             "Authorization": "Bearer " + secret_key,
             "Content-Type": "application/json",
         }
-        payload = self._get_tabby_payload(data, sale_order)
+        payload = self.get_tabby_payload(data)
         response = requests.post(checkout_api_url, data=payload, headers=headers, timeout=10)
         result = json.loads(response.content)
         if result["configuration"]["available_products"]:
@@ -40,14 +35,15 @@ class Tabby(http.Controller):
         else:
             return make_json_response(400, {"message": "Errors occurred while processing the request"})
 
-    def _get_tabby_payload(self, data, sale_order):
+    def get_tabby_payload(self, data):
         merchant_code = request.env["ir.config_parameter"].sudo().get_param("tabby.merchant_code")
         currency = request.env["ir.config_parameter"].sudo().get_param("tabby.currency")
         environment = request.env["ir.config_parameter"].sudo().get_param("tabby.environment")
         callback = request.env["ir.config_parameter"].sudo().get_param("tabby.callback")
         partner = request.env.user.partner_id
         amount = data.get("amount")
-        cart_id = sale_order.cart_id
+        cart_id = data.get("cart_id")
+        sale_order = request.env["sale.order"].sudo().search([("cart_id", "=", cart_id)])
         if environment == "test":
             email = "card.success@tabby.ai"
             phone = "500000001"

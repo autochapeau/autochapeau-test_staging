@@ -1,22 +1,8 @@
-from odoo import api, models
+from odoo import models
 
 
 class SaleOrder(models.Model):
     _inherit = "sale.order"
-
-    @api.model
-    def _find_partner_draft_cart(self, partner, cart_id=None):
-        """Find a draft website cart owned by the authenticated partner."""
-        if not partner:
-            return self.browse()
-        domain = [
-            ("partner_id", "=", partner.id),
-            ("state", "=", "draft"),
-            ("cart_id", "!=", False),
-        ]
-        if cart_id is not None:
-            domain.append(("cart_id", "=", cart_id))
-        return self.sudo().search(domain, order="write_date desc, id desc", limit=1)
 
     def _add_points_for_coupon(self, coupon_points):
         """Whe have 3 loyalty_type : autochapeau, alrajhi, qitaf

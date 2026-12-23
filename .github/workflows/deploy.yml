@@ -137,51 +137,17 @@ jobs:
             --force \
             "$ODOO_SERVICE"
 
-          # Wait for the Odoo registry and workers before opening a second registry in the shell.
+          # Verify the restarted TEST service using the freshly deployed code.
           ODOO_CONTAINER=$(
             sudo docker ps --filter "name=$ODOO_CONTAINER_NAME" --format '{{.ID}}' | head -1
           )
           test -n "$ODOO_CONTAINER"
-          READY_DEADLINE=$((SECONDS + 180))
-          until sudo docker exec "$ODOO_CONTAINER" python3 -c '
-          import sys
-          from urllib.parse import urlencode
-          from urllib.request import Request, urlopen
-
-          url = "http://127.0.0.1:8069/web/login?" + urlencode({"db": sys.argv[1]})
-          request = Request(url, headers={"Host": "erp-test.autochapeau.com"})
-          with urlopen(request, timeout=8) as response:
-              if response.status != 200 or b"name=\x22login\x22" not in response.read():
-                  raise SystemExit("Odoo login form is not ready")
-          ' "$ODOO_DATABASE" >/dev/null 2>&1; do
-            if [ "$SECONDS" -ge "$READY_DEADLINE" ]; then
-              echo "Odoo login did not become ready after the service update." >&2
-              exit 1
-            fi
-            sleep 5
-          done
-
           VERIFY_PATH="/tmp/video_requirements_verify_${NEW_COMMIT}"
           sudo docker exec "$ODOO_CONTAINER" mkdir -p "$VERIFY_PATH"
           sudo docker cp "$PROJECT_PATH/.github/verification/." "$ODOO_CONTAINER:$VERIFY_PATH/"
-          VERIFY_LOG=$(mktemp)
-          trap 'rm -f "$VERIFY_LOG"' EXIT
-          for ATTEMPT in 1 2 3; do
-            if sudo docker exec -i "$ODOO_CONTAINER" \
-                odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
-                < "$PROJECT_PATH/.github/verification/verify_staging.py" > "$VERIFY_LOG" 2>&1; then
-              cat "$VERIFY_LOG"
-              break
-            fi
-            cat "$VERIFY_LOG" >&2
-            if [ "$ATTEMPT" -eq 3 ] ||
-                ! grep -Fq 'psycopg2.errors.LockNotAvailable:' "$VERIFY_LOG" ||
-                ! grep -Fq 'relation "ir_ui_view"' "$VERIFY_LOG"; then
-              exit 1
-            fi
-            echo "Read-only verification hit a view lock; retrying after startup."
-            sleep 10
-          done
+          sudo docker exec -i "$ODOO_CONTAINER" \
+            odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+            < "$PROJECT_PATH/.github/verification/verify_staging.py"
           sudo docker exec -i \
             -e COMMISSION_UPGRADE_PHASE=after \
             -e COMMISSION_UPGRADE_AUDIT_ID="$NEW_COMMIT" "$ODOO_CONTAINER" \
