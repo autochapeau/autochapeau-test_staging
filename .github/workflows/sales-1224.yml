@@ -41,16 +41,16 @@ jobs:
           conn.set_session(readonly=True)
           c=conn.cursor()
           for sql in [
-          "select name,state,latest_version from ir_module_module where name in ('l10n_sa_edi','partner_mangment_ext','sales_region_commission','sa_edi_seller_name','portal_api')",
-          "select u.id,u.active,p.lang,u.company_id from res_users u join res_partner p on p.id=u.partner_id where p.name::text ilike '%mulham%'",
-          "select name,digits from decimal_precision where name in ('Discount','Product Price')",
-          "select max(id),max(date_order) from sale_order",
-          "select s.id,s.state,s.user_id,s.team_id,l.product_id,l.price_unit,l.price_total from sale_order s join sale_order_line l on s.id=l.order_id where s.id=69002",
-          "select id,state,invoice_date from account_move where id in(118108,165179)",
-          "select id,l10n_sa_production_csid_json is not null from account_journal where id=1",
-          "select id,commission_category_id from product_product where id=4778",
-          "select count(*) from sales_commission_rule where active",
-          "select count(*) from sale_order_line where price_unit=2800 and price_total=3220"]:
+          "select s.id,s.company_id,s.user_id,s.team_id,l.product_id,p.is_company,p.lang from sale_order s join sale_order_line l on s.id=l.order_id join res_partner p on p.id=s.partner_id where l.price_unit=2800 and l.price_total=3220",
+          "select r.id,r.calculation_method,r.date_from,r.date_to,r.scope,r.team_id,r.rate from sales_commission_rule r where active",
+          "select rule_id,array_agg(user_id) from sales_commission_rule_user_rel where rule_id in (select id from sales_commission_rule where active) group by 1",
+          "select rule_id,service_category_id,rate from sales_commission_tier where achievement_from<=100 and (achievement_to>=100 or achievement_to=0) and rule_id in(select id from sales_commission_rule where active) limit 12",
+          "select t.id,t.discount_level,m.user_id from crm_team t join crm_team_member m on t.id=m.crm_team_id where t.active and m.active and t.discount_level in ('director','branch') limit 16",
+          "select uid from res_groups_users_rel where gid=(select res_id from ir_model_data where module='sales_region_commission' and name='group_user') order by 1 limit 40",
+          "select id,discount_level from crm_team where id=19",
+          "select id,active from res_users where id in (151,132)",
+          "select count(*) from account_edi_document where state='to_send'",
+          "select c.name->>'ar_001'=p.name->>'en_US' from res_company c join res_partner p on p.id=c.partner_id where c.id=1"]:
               try:
                   c.execute(sql)
                   print('CHECK',c.fetchall())
