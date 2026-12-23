@@ -1,19 +1,13 @@
 # -*- coding: utf-8 -*-
 import logging
 import uuid
-import warnings
 
 import requests
-import urllib3
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-warnings.filterwarnings("ignore", message="Unverified HTTPS request")
-
 
 class WalletTopupWizard(models.TransientModel):
     _name = "wallet.topup.wizard"
@@ -142,41 +136,7 @@ class WalletTopupWizard(models.TransientModel):
 
     def _get_or_create_wallet_card(self):
         self.ensure_one()
-        partner = self.partner_id.commercial_partner_id
-        card = self.wallet_card_id
-        if card and card.partner_id == partner and card.program_type == "ewallet":
-            return card
-        card = partner.wallet_card_id
-        if card:
-            return card
-        program = self.company_id.wallet_program_id
-        if not program:
-            program = self.env["loyalty.program"].search(
-                [
-                    ("program_type", "=", "ewallet"),
-                    ("active", "=", True),
-                    "|",
-                    ("company_id", "=", False),
-                    ("company_id", "=", self.company_id.id),
-                ],
-                limit=1,
-            )
-        if not program:
-            raise UserError(
-                _("No eWallet program configured. Set Default Wallet Program on the company.")
-            )
-        return (
-            self.env["loyalty.card"]
-            .sudo()
-            .with_context(loyalty_no_mail=True, tracking_disable=True)
-            .create(
-                {
-                    "program_id": program.id,
-                    "partner_id": partner.id,
-                    "points": 0,
-                }
-            )
-        )
+        return self.partner_id.commercial_partner_id._ensure_wallet_card(self.company_id)
 
     def _log_type_for_method(self):
         return {
@@ -212,7 +172,7 @@ class WalletTopupWizard(models.TransientModel):
         """Charge SoftPOS using the same connector as Collect Payment."""
         self.ensure_one()
         terminal_url = self._get_config("sale_split_payment.card_terminal_url")
-        if not terminal_url:
+        if not terminal_url or not terminal_url.startswith("https://"):
             raise UserError(_("Card terminal API URL is not configured."))
 
         partner = self.partner_id.commercial_partner_id
@@ -232,10 +192,14 @@ class WalletTopupWizard(models.TransientModel):
                 json=payload,
                 headers=self._terminal_headers(),
                 timeout=self._terminal_timeout(),
-                verify=False,
+                verify=self._get_config("sale_split_payment.card_terminal_ca_file") or True,
+                allow_redirects=False,
             )
-            response.raise_for_status()
+            if not 200 <= response.status_code < 300:
+                raise UserError(_("Terminal payment requires verification."))
             result = response.json()
+            if not isinstance(result, dict):
+                raise UserError(_("Terminal payment requires verification."))
         except (requests.RequestException, ValueError) as error:
             _logger.exception("Wallet top-up card terminal request failed")
             raise UserError(_("Card terminal error: %s") % error) from error
@@ -251,7 +215,7 @@ class WalletTopupWizard(models.TransientModel):
             and response_code == "000"
             and bool(result.get("approvalCode"))
         )
-        if softpos_approved or status in ("approved", "success", "paid", "completed"):
+        if not is_failed and (softpos_approved or status in ("approved", "success", "paid", "completed")):
             txn_ref = (
                 result.get("transaction_id")
                 or result.get("txnId")
@@ -296,7 +260,7 @@ class WalletTopupWizard(models.TransientModel):
         payment = self.env["account.payment"].sudo().create(payment_vals)
         payment.action_post()
 
-        wallet_card.points += amount
+        wallet_card._portal_wallet_add(amount)
         self.env["loyalty.exchange.log"].sudo().create(
             {
                 "partner_id": partner.id,
@@ -309,8 +273,16 @@ class WalletTopupWizard(models.TransientModel):
         )
         return payment
 
+    credited_payment_id = fields.Many2one("account.payment", readonly=True, copy=False)
+
     def action_confirm(self):
         self.ensure_one()
+        self.env.cr.execute(
+            "SELECT id FROM wallet_topup_wizard WHERE id = %s FOR UPDATE", [self.id],
+        )
+        self.invalidate_recordset()
+        if self.credited_payment_id:
+            return {"type": "ir.actions.act_window_close"}
         if self.amount <= 0:
             raise UserError(_("Top-up amount must be greater than zero."))
         if not self.journal_id:
@@ -324,8 +296,14 @@ class WalletTopupWizard(models.TransientModel):
         ref = self.note or _("Wallet top-up (%s)") % method_label
 
         if self.payment_method == "card_terminal":
+            config = self.env["ir.config_parameter"].sudo()
+            if config.get_param("database.is_neutralized") in ("true", "True", "1"):
+                raise UserError(_("Live terminal payments are disabled in this database."))
+            if self.terminal_reference:
+                raise UserError(_("A terminal payment was started. Verify it before any further charge."))
             terminal_ref = self._new_terminal_reference()
             self.terminal_reference = terminal_ref
+            self.env.cr.commit()
             terminal_result = self._send_card_terminal_charge(terminal_ref)
             ref = _(
                 "Wallet top-up (Card Terminal) %(ref)s / approval %(approval)s"
@@ -334,7 +312,7 @@ class WalletTopupWizard(models.TransientModel):
                 "approval": terminal_result.get("approval_code") or "-",
             }
 
-        self._create_payment_and_credit_wallet(wallet_card, ref)
+        self.credited_payment_id = self._create_payment_and_credit_wallet(wallet_card, ref)
 
         return {
             "type": "ir.actions.client",

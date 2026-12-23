@@ -24,6 +24,7 @@ from lxml import etree
 from lxml.builder import E
 from odoo import api, models
 from odoo.addons.base.models.ir_model import MODULE_UNINSTALL_FLAG
+from odoo.tools.translate import xml_translate
 
 
 class ResGroups(models.Model):
@@ -191,7 +192,8 @@ class ResGroups(models.Model):
                 name="groups_ids", position="replace")
             xml.addprevious(etree.Comment("GENERATED AUTOMATICALLY BY GROUPS"))
         xml_content = etree.tostring(xml, pretty_print=True, encoding="unicode")
-        if xml_content != view.arch:
+        # Compare with the normalized database value to avoid rewriting the same XML.
+        if xml_translate(lambda term: term, xml_content) != view.arch_db:
             new_context = dict(view._context)
             new_context.pop('install_filename', None)
             new_context['lang'] = None

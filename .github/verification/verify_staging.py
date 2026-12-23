@@ -43,7 +43,7 @@ print("AUTOFLEX_TEST_CONFIGURATION=" + json.dumps({
 
 expected = {
     "account_asset_management": "17.0.1.1.0",
-    "appointment_management": "17.0.1.1.1",
+    "appointment_management": get_manifest("appointment_management")["version"],
     "partner_management": get_manifest("partner_management")["version"],
     "sale_split_payment": "17.0.1.4.0",
     "account_deferred_revenue": get_manifest("account_deferred_revenue")["version"],

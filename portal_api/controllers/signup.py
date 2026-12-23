@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import pytz
 
 from odoo import SUPERUSER_ID, http
+from odoo.exceptions import UserError
 from odoo.http import request
 
 from .common import check_params, check_request_body, make_json_response
@@ -19,6 +20,13 @@ def generateOTP():
     for _i in range(4):
         OTP += digits[math.floor(random.random() * 10)]
     return OTP
+
+
+def local_test_signup_enabled(config):
+    return (
+        config.get_param("database.is_neutralized") in ("True", "true", "1")
+        and config.get_param("portal_api.allow_test_otp") == "1"
+    )
 
 
 class SignupApi(http.Controller):
@@ -41,6 +49,9 @@ class SignupApi(http.Controller):
                     409, {
                         "message": "تم التسجيل مسبقاً برقم الجوال المدخل. يرجى استخدام رقم جوال آخر."}
                 )
+            config = request.env["ir.config_parameter"].sudo()
+            if local_test_signup_enabled(config):
+                return make_json_response(200, {"test_otp": True})
             otp = generateOTP()
             now = datetime.now()
 
@@ -71,7 +82,7 @@ class SignupApi(http.Controller):
         otp = data.get("otp")
         icp = request.env["ir.config_parameter"].sudo()
         otp_stored = icp.get_param(f"register_{login}_otp")
-        allow_test_otp = icp.get_param("portal_api.allow_test_otp") == "1"
+        allow_test_otp = local_test_signup_enabled(icp)
         country = request.env["res.country"].sudo().search(
             [("phone_code", "=", data.get("code"))], limit=1)
         try:
@@ -101,50 +112,21 @@ class SignupApi(http.Controller):
                     .with_company(values.get("company_id"))
                     .create(values)
                 )
-                # Commit the transaction before authentication
+                if country:
+                    user.partner_id.country_id = country
+                user.partner_id._ensure_wallet_card(user.company_id)
+                # Authentication uses a separate transaction, so persist the account and wallet together.
                 request.env.cr.commit()
 
                 # Authenticate the user session
                 request.session.authenticate(
                     request.env.cr.dbname, login, data.get("password"))
-                api_keys_obj = request.env["res.users.apikeys"].sudo()
+                api_keys_obj = request.env["res.users.apikeys"].with_user(user)
                 # Generate API Key
                 key = api_keys_obj._generate("api", "api mobile app")
                 # Clear temporary stored values
                 request.env["ir.config_parameter"].sudo().set_param(
                     f"register_{login}_otp", False)
-
-                # Initialize the wallet balance to 0
-                user = request.env["res.users"].sudo().search(
-                    [("login", "=", login)], limit=1)
-                if country:
-                    user.sudo().partner_id.sudo().write(
-                        {"country_id": country.id})
-                program_ewallet = (
-                    request.env["loyalty.program"].sudo().search(
-                        [("program_type", "=", "ewallet")], limit=1)
-                )
-                program_loyalty = (
-                    request.env["loyalty.program"].sudo().search(
-                        [("program_type", "=", "loyalty")], limit=1)
-                )
-
-                cards = user.partner_id.loyalty_card_ids.filtered(
-                    lambda card: not card.program_id)
-
-                if program_ewallet and program_loyalty and len(cards) >= 2:
-                    cards[0].sudo().write(
-                        {
-                            "program_id": program_ewallet.id,
-                            "points": 0,
-                        }
-                    )
-                    cards[1].sudo().write(
-                        {
-                            "program_id": program_loyalty.id,
-                            "points": 0,
-                        }
-                    )
 
                 return make_json_response(
                     200,
@@ -157,9 +139,12 @@ class SignupApi(http.Controller):
 
             return make_json_response(401, {"message": "رمز التحقق غير صالح."})
 
-        except Exception as e:
+        except UserError as error:
             request.env.cr.rollback()
-            return make_json_response(500, {"message": str(e)})
+            return make_json_response(422, str(error))
+        except Exception:
+            request.env.cr.rollback()
+            return make_json_response(500, "Registration could not be completed.")
 
     @http.route(
         "/v1/regenerate/otp",
