@@ -1,0 +1,62 @@
+name: Verify TEST sales, commission and Saudi EDI
+on:
+  push:
+    branches: [codex/sales-1224-verify]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: odoo-test-deployment
+  cancel-in-progress: false
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - name: Check staging Odoo only
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -eu
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/admin/custom_addons
+          cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
+          test -n "$cid"
+          git rev-parse HEAD
+          git diff --quiet -- partner_mangment_ext sales_region_commission
+          sudo -n docker exec -i "$cid" python3 - <<'PY'
+          from odoo.tools import config
+          import psycopg2
+          config.parse_config([])
+          db='autochapeau_prod_test'
+          conn=psycopg2.connect(dbname=db,**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
+          conn.set_session(readonly=True)
+          c=conn.cursor()
+          for sql in [
+          "select name,state,latest_version from ir_module_module where name in ('l10n_sa_edi','partner_mangment_ext','sales_region_commission','sa_edi_seller_name','portal_api')",
+          "select u.id,u.active,p.lang,u.company_id from res_users u join res_partner p on p.id=u.partner_id where p.name::text ilike '%mulham%'",
+          "select name,digits from decimal_precision where name in ('Discount','Product Price')",
+          "select max(id),max(date_order) from sale_order",
+          "select s.id,s.state,s.user_id,s.team_id,l.product_id,l.price_unit,l.price_total from sale_order s join sale_order_line l on s.id=l.order_id where s.id=69002",
+          "select id,state,invoice_date from account_move where id in(118108,165179)",
+          "select id,l10n_sa_production_csid_json is not null from account_journal where id=1",
+          "select id,commission_category_id from product_product where id=4778",
+          "select count(*) from sales_commission_rule where active",
+          "select count(*) from sale_order_line where price_unit=2800 and price_total=3220"]:
+              try:
+                  c.execute(sql)
+                  print('CHECK',c.fetchall())
+              except Exception as e:
+                  print(type(e).__name__)
+                  conn.rollback()
+          PY
+
+          REMOTE
