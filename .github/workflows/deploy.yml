@@ -164,47 +164,30 @@ jobs:
           VERIFY_PATH="/tmp/video_requirements_verify_${NEW_COMMIT}"
           sudo docker exec "$ODOO_CONTAINER" mkdir -p "$VERIFY_PATH"
           sudo docker cp "$PROJECT_PATH/.github/verification/." "$ODOO_CONTAINER:$VERIFY_PATH/"
-          VERIFY_LOG=$(mktemp)
-          trap 'rm -f "$VERIFY_LOG"' EXIT
-          for ATTEMPT in 1 2 3; do
-            if sudo docker exec -i "$ODOO_CONTAINER" \
-                odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
-                < "$PROJECT_PATH/.github/verification/verify_staging.py" > "$VERIFY_LOG" 2>&1; then
-              cat "$VERIFY_LOG"
-              break
-            fi
-            cat "$VERIFY_LOG" >&2
-            if [ "$ATTEMPT" -eq 3 ] ||
-                ! grep -Fq 'psycopg2.errors.LockNotAvailable:' "$VERIFY_LOG" ||
-                ! grep -Fq 'relation "ir_ui_view"' "$VERIFY_LOG"; then
-              exit 1
-            fi
-            echo "Read-only verification hit a view lock; retrying after startup."
-            sleep 10
-          done
-          sudo docker exec -i \
+          # The upgraded service already prepared the access metadata used by these checks.
+          verify_shell() {
+            sudo docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$@" "$ODOO_CONTAINER" \
+              python3 "$VERIFY_PATH/test_refresh_odoo.py" shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0
+          }
+          verify_shell < "$PROJECT_PATH/.github/verification/verify_staging.py"
+          verify_shell \
             -e COMMISSION_UPGRADE_PHASE=after \
-            -e COMMISSION_UPGRADE_AUDIT_ID="$NEW_COMMIT" "$ODOO_CONTAINER" \
-            odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+            -e COMMISSION_UPGRADE_AUDIT_ID="$NEW_COMMIT" \
             < "$PROJECT_PATH/.github/verification/commission_upgrade_preservation.py"
-          sudo docker exec -i \
+          verify_shell \
             -e MOBILE_UPGRADE_PHASE=after \
-            -e MOBILE_UPGRADE_AUDIT_ID="$NEW_COMMIT" "$ODOO_CONTAINER" \
-            odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+            -e MOBILE_UPGRADE_AUDIT_ID="$NEW_COMMIT" \
             < "$PROJECT_PATH/.github/verification/mobile_unique_preservation.py"
-          sudo docker exec -i -e VIDEO_VERIFICATION_ROOT="$VERIFY_PATH" "$ODOO_CONTAINER" \
-            odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+          verify_shell -e VIDEO_VERIFICATION_ROOT="$VERIFY_PATH" \
             < "$PROJECT_PATH/.github/verification/run_regression.py"
 
           if [ -f "$PROJECT_PATH/.github/verification/run_mobile_unique_tests.py" ]; then
-            sudo docker exec -i "$ODOO_CONTAINER" \
-              odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+            verify_shell \
               < "$PROJECT_PATH/.github/verification/run_mobile_unique_tests.py"
           fi
 
           if [ -f "$PROJECT_PATH/.github/verification/prepare_maintenance_demo.py" ]; then
-            sudo docker exec -i "$ODOO_CONTAINER" \
-              odoo shell -d "$ODOO_DATABASE" --no-http --max-cron-threads=0 \
+            verify_shell \
               < "$PROJECT_PATH/.github/verification/prepare_maintenance_demo.py"
           fi
 
