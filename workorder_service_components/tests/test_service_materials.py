@@ -511,8 +511,9 @@ class TestServiceMaterials(TransactionCase):
         manager = new_test_user(self.env(context=dict(self.env.context, no_reset_password=True)),
                                 login="legacy_preparation_manager", groups="work_orders.group_workshop_manager")
         self.warehouse.write({
-            "work_order_manager_ids": [Command.link(manager.id)],
-            "workshop_task_manager_ids": [Command.link(manager.id)],
+            "warehouse_assignment_ids": [Command.create({
+                "user_id": manager.id, "level": "warehouse", "warehouse_access": "both",
+            })],
             "workshop_material_manager_ids": [Command.link(manager.id)],
         })
         order = order.with_user(manager)
@@ -543,10 +544,44 @@ class TestServiceMaterials(TransactionCase):
         self.assertEqual(order.service_ids.state, "ready")
         self.assertEqual(self._available(approved), 1)
 
+    def test_warehouse_responsibilities_share_and_revoke(self):
+        user = new_test_user(self.env, login="warehouse_responsibility_test",
+                             groups="work_orders.group_workshop_manager")
+        action = self.warehouse.action_workshop_responsibilities()
+        scopes = self.env["workshop.access.scope"].with_context(**action["context"])
+        self.assertFalse(self.env.ref("work_orders.workshop_scope_menu").active)
+        with self.assertRaises(AccessError):
+            self.warehouse.with_user(user).action_workshop_responsibilities()
+        before = self.warehouse.workshop_responsibility_ids
+        form = Form(scopes)
+        form.user_id = user
+        form.level = "branch"
+        record = form.save()
+        self.assertEqual(record.branch_ids, self.branch)
+        self.assertEqual(self.warehouse.workshop_responsibility_ids - before, record)
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            record.copy()
+        record.unlink()
+        self.assertEqual(self.warehouse.workshop_responsibility_ids, before)
+        form = Form(scopes)
+        form.user_id = user
+        form.level = "warehouse"
+        form.warehouse_access = "orders"
+        grant = form.save()
+        self.assertEqual(grant.warehouse_id, self.warehouse)
+        order = self._order()
+        order.with_user(user).check_access_rule("write")
+        with self.assertRaises(AccessError):
+            order.service_ids.with_user(user).check_access_rule("write")
+        grant.unlink()
+        with self.assertRaises(AccessError):
+            order.with_user(user).check_access_rule("write")
+
     def test_manager_can_finish_without_stock_administrator_access(self):
         user = new_test_user(self.env, login="material_test_manager", groups="work_orders.group_workshop_manager")
-        self.warehouse.work_order_manager_ids = user
-        self.warehouse.workshop_task_manager_ids = user
+        self.warehouse.write({"warehouse_assignment_ids": [Command.create({
+            "user_id": user.id, "level": "warehouse", "warehouse_access": "both",
+        })]})
         self.staff.user_id = user
         order = self._order()
         self._start(order)
@@ -950,8 +985,9 @@ class TestServiceMaterials(TransactionCase):
     def test_workshop_manager_can_batch_configure_and_replace_before_issue(self):
         category = self._categorized_materials()
         user = new_test_user(self.env, login="material_batch_manager", groups="work_orders.group_workshop_manager")
-        self.warehouse.work_order_manager_ids = user
-        self.warehouse.workshop_task_manager_ids = user
+        self.warehouse.write({"warehouse_assignment_ids": [Command.create({
+            "user_id": user.id, "level": "warehouse", "warehouse_access": "both",
+        })]})
         self.staff.user_id = user
         template = self._batch_template()
         batch = self._batch(template, category)
@@ -1515,9 +1551,10 @@ class TestServiceMaterials(TransactionCase):
             "company_id": self.env.company.id,
         })
         self.warehouse.write({
-            "work_order_manager_ids": [Command.link(manager.id)],
+            "warehouse_assignment_ids": [Command.create({
+                "user_id": manager.id, "level": "warehouse", "warehouse_access": "both",
+            })],
             "work_order_technician_ids": [Command.link(technician.id)],
-            "workshop_task_manager_ids": [Command.link(manager.id)],
             "workshop_task_technician_ids": [Command.link(technician.id)],
         })
         assigned = self._order()
@@ -1598,9 +1635,10 @@ class TestServiceMaterials(TransactionCase):
             warehouse_form.workshop_preparer_ids.add(preparer)
             warehouse_form.workshop_preparer_ids.add(second_preparer)
         self.warehouse.write({
-            "work_order_manager_ids": [Command.link(manager.id)],
+            "warehouse_assignment_ids": [Command.create({
+                "user_id": manager.id, "level": "warehouse", "warehouse_access": "both",
+            })],
             "work_order_technician_ids": [Command.set((technician | second_technician).ids)],
-            "workshop_task_manager_ids": [Command.link(manager.id)],
             "workshop_task_technician_ids": [Command.set((technician | second_technician).ids)],
             "workshop_material_manager_ids": [Command.link(manager.id)],
         })

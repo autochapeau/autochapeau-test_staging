@@ -7,11 +7,27 @@
         <field name="arch" type="xml">
             <field name="code" position="after">
                 <field name="branch_id"/>
-                <field name="work_order_manager_ids" widget="many2many_tags" options="{'no_create': True}"/>
                 <field name="work_order_technician_ids" widget="many2many_tags" options="{'no_create': True}"/>
-                <field name="workshop_task_manager_ids" widget="many2many_tags" options="{'no_create': True}"/>
                 <field name="workshop_task_technician_ids" widget="many2many_tags" options="{'no_create': True}"/>
             </field>
+            <xpath expr="//sheet/notebook" position="inside">
+                <page name="workshop_responsibilities" string="Workshop Responsibilities" groups="base.group_system">
+                    <button name="action_workshop_responsibilities" type="object" class="btn-primary mb-2"
+                            string="Manage Responsibilities" invisible="not id"/>
+                    <div class="text-muted mb-2">Shared assignments apply to every listed branch. Editing one updates all its branches.</div>
+                    <field name="workshop_responsibility_ids" readonly="1" nolabel="1">
+                        <tree create="0" delete="0">
+                            <field name="user_id"/>
+                            <field name="level"/>
+                            <field name="workshop_id"/>
+                            <field name="all_branches"/>
+                            <field name="branch_ids" widget="many2many_tags"/>
+                            <field name="warehouse_id"/>
+                            <field name="warehouse_access" invisible="level != 'warehouse'"/>
+                        </tree>
+                    </field>
+                </page>
+            </xpath>
         </field>
     </record>
 </odoo>

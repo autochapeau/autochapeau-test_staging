@@ -15,10 +15,16 @@ class WorkshopScope(models.Model):
         domain=lambda self: [("groups_id", "in", self.env.ref("work_orders.group_workshop_manager").ids)],
     )
     level = fields.Selection([
+        ("warehouse", "This warehouse only"),
         ("supervisor", "Workshop supervisor (tasks only)"),
         ("manager", "Workshop manager (single-workshop orders)"),
         ("branch", "Branch manager (all workshops)"),
     ], required=True, default="supervisor")
+    warehouse_id = fields.Many2one("stock.warehouse", ondelete="restrict",
+                                   domain="[('company_id', '=', company_id)]")
+    warehouse_access = fields.Selection([
+        ("orders", "Orders only"), ("tasks", "Tasks only"), ("both", "Orders and tasks"),
+    ], default="tasks")
     workshop_id = fields.Many2one("car.workshop", ondelete="restrict", domain="[('company_id', '=', company_id)]")
     all_branches = fields.Boolean(help="Include all existing and future branches of this company for this workshop.")
     branch_ids = fields.Many2many(
@@ -28,18 +34,38 @@ class WorkshopScope(models.Model):
 
     @api.onchange("level", "all_branches")
     def _onchange_scope(self):
-        if self.level == "branch":
+        if self.level == "warehouse":
+            self.warehouse_id = self.env.context.get("source_warehouse_id") or self.warehouse_id
+            self.branch_ids = False
+        else:
+            self.warehouse_id = False
+        if self.level in ("branch", "warehouse"):
             self.workshop_id = False
             self.all_branches = False
         if self.all_branches:
             self.branch_ids = False
 
-    @api.constrains("user_id", "level", "company_id", "workshop_id", "branch_ids", "all_branches")
+    @api.constrains("warehouse_id", "warehouse_access", "user_id", "level", "company_id", "workshop_id", "branch_ids", "all_branches")
     def _validate_scope(self):
         group = self.env.ref("work_orders.group_workshop_manager")
         for scope in self:
             if group not in scope.user_id.groups_id or scope.company_id not in scope.user_id.company_ids:
                 raise ValidationError(_("Select a workshop manager with access to this company."))
+            siblings = self.search([
+                ("id", "!=", scope.id), ("company_id", "=", scope.company_id.id),
+                ("user_id", "=", scope.user_id.id), ("level", "=", scope.level),
+                ("warehouse_id", "=", scope.warehouse_id.id), ("workshop_id", "=", scope.workshop_id.id),
+            ])
+            if any(scope.level == "warehouse" or scope.all_branches or other.all_branches
+                   or scope.branch_ids & other.branch_ids for other in siblings):
+                raise ValidationError(_("This responsibility already exists. Edit the existing assignment instead."))
+            if scope.level == "warehouse":
+                if (not scope.warehouse_id or scope.warehouse_id.company_id != scope.company_id
+                        or not scope.warehouse_access or scope.branch_ids or scope.all_branches or scope.workshop_id):
+                    raise ValidationError(_("Select a warehouse and access in the same company."))
+                continue
+            if scope.warehouse_id:
+                raise ValidationError(_("Only warehouse-specific access can specify a warehouse."))
             if scope.level == "branch":
                 if scope.workshop_id or scope.all_branches:
                     raise ValidationError(_("Select specific branches for full branch access."))
@@ -54,16 +80,19 @@ class WorkshopScope(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         records = super().create(vals_list)
+        self.env["stock.warehouse"].invalidate_model(["workshop_responsibility_ids"])
         self.env.registry.clear_cache()
         return records
 
     def write(self, vals):
         result = super().write(vals)
+        self.env["stock.warehouse"].invalidate_model(["workshop_responsibility_ids"])
         self.env.registry.clear_cache()
         return result
 
     def unlink(self):
         result = super().unlink()
+        self.env["stock.warehouse"].invalidate_model(["workshop_responsibility_ids"])
         self.env.registry.clear_cache()
         return result
 
@@ -72,15 +101,22 @@ class Users(models.Model):
     _inherit = "res.users"
 
     def _workshop_grants(self, target):
-        """Return None for legacy users. Configured users use only their explicitly granted scopes."""
+        """Combine explicit branch and workshop grants with warehouse-specific access."""
         self.ensure_one()
         if not self.has_group("work_orders.group_workshop_manager"):
             return None
         scopes = self.env["workshop.access.scope"].sudo().search([("user_id", "=", self.id)])
-        if not scopes:
+        # Warehouse-only assignments retain the original technician and viewer rules.
+        if not scopes.filtered(lambda s: s.level != "warehouse"):
             return None
         clauses = []
         for scope in scopes:
+            if scope.level == "warehouse":
+                permission = "tasks" if target == "task" else "orders"
+                if target != "branch_task" and scope.warehouse_access in (permission, "both"):
+                    clauses.append([("company_id", "=", scope.company_id.id),
+                                    ("warehouse_id", "=", scope.warehouse_id.id)])
+                continue
             if target == "order" and scope.level == "supervisor":
                 continue
             if target == "branch_task" and scope.level != "branch":
@@ -102,8 +138,13 @@ class Users(models.Model):
         scoped = self._workshop_grants("task" if target == "task_write" else target)
         if scoped is not None:
             return scoped
+        permission = "orders" if target in ("order", "read") else "tasks"
+        warehouses = self.env["workshop.access.scope"].sudo().search([
+            ("user_id", "=", self.id), ("level", "=", "warehouse"),
+            ("warehouse_access", "in", [permission, "both"]),
+        ]).warehouse_id.ids
         if target == "order":
-            return ([("warehouse_id.work_order_manager_ids", "in", self.ids)]
+            return ([("warehouse_id", "in", warehouses)]
                     if self.has_group("work_orders.group_workshop_manager") else [])
         if not self.has_group("work_orders.group_workshop_employee"):
             return []
@@ -111,10 +152,10 @@ class Users(models.Model):
                 target != "task_write" or not self.has_group("work_orders.group_workshop_manager")):
             return []
         if target == "read":
-            return ["|", ("warehouse_id.work_order_manager_ids", "in", self.ids),
+            return ["|", ("warehouse_id", "in", warehouses),
                     "&", ("warehouse_id.work_order_technician_ids", "in", self.ids),
                     ("assigned_technician_user_ids", "in", self.ids)]
-        return ["|", ("warehouse_id.workshop_task_manager_ids", "in", self.ids),
+        return ["|", ("warehouse_id", "in", warehouses),
                 "&", ("warehouse_id.workshop_task_technician_ids", "in", self.ids),
                 ("staff_ids", "in", self.sudo().employee_ids.ids)]
 

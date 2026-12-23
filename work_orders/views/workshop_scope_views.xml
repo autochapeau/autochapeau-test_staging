@@ -9,6 +9,8 @@
                 <field name="workshop_id"/>
                 <field name="all_branches"/>
                 <field name="branch_ids" widget="many2many_tags"/>
+                <field name="warehouse_id"/>
+                <field name="warehouse_access" invisible="level != 'warehouse'"/>
                 <field name="company_id" groups="base.group_multi_company"/>
             </tree>
         </field>
@@ -19,7 +21,7 @@
         <field name="arch" type="xml">
             <form string="Workshop Responsibility">
                 <sheet>
-                    <div class="alert alert-info" role="alert">These responsibilities replace the user's warehouse permissions for orders and tasks. Add every required assignment. Only a branch manager may manage mixed orders.</div>
+                    <div class="alert alert-info" role="alert">Select a warehouse for warehouse-only access. Branch and workshop assignments apply across the selected branches. Changes to a shared assignment affect every listed branch.</div>
                     <group>
                         <group>
                             <field name="company_id" options="{'no_create': True}"/>
@@ -27,9 +29,11 @@
                             <field name="level"/>
                         </group>
                         <group>
-                            <field name="workshop_id" required="level != 'branch'" invisible="level == 'branch'" options="{'no_create': True}"/>
-                            <field name="all_branches" invisible="level == 'branch'"/>
-                            <field name="branch_ids" invisible="all_branches" required="not all_branches" widget="many2many_tags" options="{'no_create': True}"/>
+                            <field name="warehouse_id" invisible="level != 'warehouse'" required="level == 'warehouse'" options="{'no_create': True}"/>
+                            <field name="warehouse_access" invisible="level != 'warehouse'" required="level == 'warehouse'"/>
+                            <field name="workshop_id" required="level in ('supervisor', 'manager')" invisible="level in ('branch', 'warehouse')" options="{'no_create': True}"/>
+                            <field name="all_branches" invisible="level in ('branch', 'warehouse')"/>
+                            <field name="branch_ids" invisible="all_branches or level == 'warehouse'" required="not all_branches and level != 'warehouse'" widget="many2many_tags" options="{'no_create': True}"/>
                         </group>
                     </group>
                 </sheet>
@@ -41,7 +45,8 @@
         <field name="res_model">workshop.access.scope</field>
         <field name="view_mode">tree,form</field>
     </record>
-    <menuitem id="workshop_scope_menu" name="Workshop Responsibilities"
-              parent="car_work_order_menu_configuration" action="workshop_scope_action"
-              groups="base.group_system" sequence="60"/>
+    <record id="workshop_scope_menu" model="ir.ui.menu">
+        <field name="name">Workshop Responsibilities</field>
+        <field name="active" eval="False"/>
+    </record>
 </odoo>
