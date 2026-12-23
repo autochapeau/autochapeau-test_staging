@@ -7,3 +7,4 @@ from . import workorder_qa_check_item
 from . import car_checkout
 from . import sale_order
 from . import stock_warehouse
+from . import workshop_scope

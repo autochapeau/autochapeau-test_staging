@@ -81,14 +81,14 @@
                         confirm="Are you sure you want to confirm this work order? this action will create a stock transfert!"
                         type="object"
                         class="oe_highlight"
-                        invisible="state != 'new'"
+                        invisible="not can_manage_order or state != 'new'"
                     />
                     <button
                         name="action_progress"
                         string="Start"
                         type="object"
                         class="oe_highlight"
-                        invisible="state != 'confirmed'"
+                        invisible="not can_manage_order or state != 'confirmed'"
                     />
                     <button
                         name="action_cancel"
@@ -96,35 +96,35 @@
                         type="object"
                         class="btn-secondary"
                         confirm="Are you sure you want to proceed?"
-                        invisible="state != 'new'"
+                        invisible="not can_manage_order or state != 'new'"
                     />
                     <button
                         name="action_quality"
                         string="Check Quality"
                         type="object"
                         class="oe_highlight"
-                        invisible="state != 'progress' or not all_tasks_done"
+                        invisible="not can_manage_order or state != 'progress' or not all_tasks_done"
                     />
                     <button
                         name="action_confirm_quality"
                         string="Confirm QA"
                         type="object"
                         class="btn-success"
-                        invisible="state != 'quality'"
+                        invisible="not can_manage_order or state != 'quality'"
                     />
                     <button
                         name="action_refuse_quality"
                         string="Refuse QA"
                         type="object"
                         class="btn-danger"
-                        invisible="state != 'quality'"
+                        invisible="not can_manage_order or state != 'quality'"
                     />
                     <button
                         name="action_done"
                         string="Mark as done"
                         type="object"
                         class="oe_highlight"
-                        invisible="state != 'quality_confirmed'"
+                        invisible="not can_manage_order or state != 'quality_confirmed'"
                     />
 <!--                    <button-->
 <!--                        name="action_create_invoice"-->
@@ -133,7 +133,7 @@
 <!--                        class="btn-primary"-->
 <!--                    />-->
                     <button
-                        name="action_create_sub_order"
+                        name="action_create_sub_order" invisible="not can_manage_order"
                         string="Create Sub Order"
                         type="object"
                         class="btn-secondary"
@@ -145,6 +145,10 @@
                         statusbar_visible="new,progress,quality,quality_confirmed,done"
                     />
                 </header>
+                <field name="can_manage_order" invisible="1"/>
+                <div class="alert alert-info" role="alert" invisible="can_manage_order">
+                    This order is read-only. Open Tasks to work on your assigned services.
+                </div>
                 <sheet>
                     <field name="all_tasks_done" invisible="1"/>
                     <div class="oe_button_box" name="button_box">
@@ -254,12 +258,12 @@
                             <field name="vehicle_color_id" />
                             <field name="vehicle_size" />
                         </group>
-                        <field name="notes" placeholder="Notes ..." readonly="state != 'new'" />
+                        <field name="notes" placeholder="Notes ..." readonly="not can_manage_order or state != 'new'" />
                     </group>
                     <notebook>
                         <page name="services" string="Services">
                             <group>
-                                <field colspan="2" nolabel="1" name="service_ids" readonly="state != 'new'">
+                                <field colspan="2" nolabel="1" name="service_ids" readonly="not can_manage_order or state != 'new'">
                                     <tree editable="top" create="parent.state == 'new'" delete="parent.state == 'new'">
                                         <field name="product_id" options='{"no_open": True, "no_create": True}' />
                                         <field name="workshop_id" options='{"no_open": True, "no_create": True}' />

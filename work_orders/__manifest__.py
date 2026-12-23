@@ -1,6 +1,6 @@
 {
     "name": "Work orders",
-    "version": "17.0.1.0.22",
+    "version": "17.0.1.0.23",
     "author": "WellKnot",
     "depends": ["appointment_management", "stock"],
     "data": [
@@ -11,6 +11,7 @@
         "views/car_work_order_views.xml",
         "views/qa_check_item_views.xml",
         "views/configuration_views.xml",
+        "views/workshop_scope_views.xml",
         "views/staff_simple_search.xml",
         "views/staff_simple_view.xml",
         "views/car_workorder_service_views.xml",

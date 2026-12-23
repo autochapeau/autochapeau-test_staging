@@ -53,6 +53,15 @@ class IrRule(models.Model):
         base_domain = base_domain or []
 
         if role_domains:
+            # An explicit full-branch responsibility can include both workshops.
+            # Extend only simple workshop filters, never other task restrictions.
+            if (model_name == "car.workorder.service" and mode in ("read", "write", "create")
+                    and hasattr(user, "_workshop_grants")
+                    and all(len(d) == 1 and isinstance(d[0], (tuple, list))
+                            and tuple(d[0][:2]) == ("workshop_id", "in") for d in role_domains)):
+                extra = user._workshop_grants("branch_task")
+                if extra:
+                    role_domains.append(extra)
             role_domain_combined = expression.OR(role_domains)
             return expression.AND([base_domain, role_domain_combined])
         return base_domain

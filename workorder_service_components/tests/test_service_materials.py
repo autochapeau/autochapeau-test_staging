@@ -1440,6 +1440,66 @@ class TestServiceMaterials(TransactionCase):
         with self.assertRaises(ValidationError), self.env.cr.savepoint():
             request.line_ids.used_uom_id = self.env.ref("uom.product_uom_meter")
 
+    def test_workshop_responsibilities_are_cumulative_but_mixed_orders_require_branch(self):
+        roles = self.env(context=dict(self.env.context, no_reset_password=True))
+        manager = new_test_user(roles, login="workshop_scope_tester",
+                                groups="work_orders.group_workshop_manager,work_orders.group_work_order_viewer_all")
+        shop, second = self.env["car.workshop"].create([{"name": "Workshop A"}, {"name": "Workshop B"}])
+        self.service.workshop_id = shop
+        other = self.env["product.product"].create({
+            "name": "Other workshop service", "detailed_type": "service", "workshop_id": second.id,
+        })
+        branch = self.env["hr.department"].create({"name": "Other branch", "department_type": "branche"})
+        self.env["stock.warehouse"].create({
+            "name": "Second test branch", "code": "XWOS", "branch_id": branch.id,
+            "company_id": self.env.company.id,
+        })
+        pure = self._order()
+        outside = self._order(branch=branch)
+        mixed = self._order(services=self.service | other)
+        own = mixed.service_ids.filtered(lambda t: t.workshop_id == shop)
+        foreign = mixed.service_ids - own
+        scopes = self.env["workshop.access.scope"]
+        assignment = scopes.create({
+            "user_id": manager.id, "level": "supervisor", "workshop_id": shop.id,
+            "branch_ids": [Command.set(self.branch.ids)],
+        })
+        self.assertFalse(pure.with_user(manager).can_manage_order)
+        own.with_user(manager).check_access_rule("write")
+        for record in (pure, mixed, outside, foreign, outside.service_ids):
+            with self.assertRaises(AccessError):
+                record.with_user(manager).check_access_rule("write")
+        with self.assertRaises(AccessError):
+            assignment.with_user(manager).write({"level": "manager"})
+        assignment.write({"level": "manager"})
+        pure.with_user(manager).check_access_rule("write")
+        with self.assertRaises(AccessError):
+            outside.with_user(manager).check_access_rule("write")
+        assignment.write({"all_branches": True, "branch_ids": [Command.clear()]})
+        outside.with_user(manager).check_access_rule("write")
+        self.assertEqual(mixed.with_user(manager).service_ids.ids, own.ids)
+        with self.assertRaises(AccessError):
+            mixed.with_user(manager).write({"notes": "Not allowed"})
+        with self.assertRaises(AccessError):
+            mixed.with_user(manager).write({"sole_workshop_id": shop.id})
+        branch_scope = scopes.create({
+            "user_id": manager.id, "level": "branch", "branch_ids": [Command.set(self.branch.ids)],
+        })
+        mixed.with_user(manager).check_access_rule("write")
+        foreign.with_user(manager).check_access_rule("write")
+        branch_scope.unlink()
+        with self.assertRaises(AccessError):
+            mixed.with_user(manager).check_access_rule("write")
+        foreign.workshop_id = False
+        self.assertFalse(mixed.sole_workshop_id)
+        foreign.workshop_id = shop
+        self.assertEqual(mixed.sole_workshop_id, shop)
+        mixed.with_user(manager).check_access_rule("write")
+        assignment.unlink()
+        with self.assertRaises(AccessError):
+            pure.with_user(manager).check_access_rule("write")
+
+
     def test_warehouse_roles_limit_visibility_to_the_warehouse_and_assignment(self):
         roles = self.env(context=dict(self.env.context, no_reset_password=True))
         manager = new_test_user(roles, login="warehouse_scope_manager", groups="work_orders.group_workshop_manager")

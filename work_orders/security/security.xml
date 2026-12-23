@@ -40,12 +40,7 @@
     <record id="work_order_warehouse_read_rule" model="ir.rule">
         <field name="name">Work order warehouse visibility</field>
         <field name="model_id" ref="model_car_work_order"/>
-        <field name="domain_force">[('company_id', 'in', company_ids)] + (
-            ['|', ('warehouse_id.work_order_manager_ids', 'in', [user.id]),
-             '&amp;', ('warehouse_id.work_order_technician_ids', 'in', [user.id]),
-             ('assigned_technician_user_ids', 'in', [user.id])]
-            if user.has_group('work_orders.group_workshop_employee')
-            and not user.has_group('work_orders.group_work_order_viewer_all') else [])</field>
+        <field name="domain_force">[('company_id', 'in', company_ids)] + user._workshop_domain('read')</field>
         <field name="perm_write" eval="False"/>
         <field name="perm_create" eval="False"/>
         <field name="perm_unlink" eval="False"/>
@@ -53,20 +48,27 @@
     <record id="work_order_warehouse_change_rule" model="ir.rule">
         <field name="name">Work order warehouse management</field>
         <field name="model_id" ref="model_car_work_order"/>
-        <field name="domain_force">[('company_id', 'in', company_ids)] + (
-            [('warehouse_id.work_order_manager_ids', 'in', [user.id])]
-            if user.has_group('work_orders.group_workshop_manager') else [])</field>
+        <field name="domain_force">[('company_id', 'in', company_ids)] + user._workshop_domain('order')</field>
         <field name="perm_read" eval="False"/>
     </record>
     <record id="work_order_task_warehouse_rule" model="ir.rule">
         <field name="name">Task warehouse access</field>
         <field name="model_id" ref="model_car_workorder_service"/>
-        <field name="domain_force">[('company_id', 'in', company_ids)] + (
-            ['|', ('warehouse_id.workshop_task_manager_ids', 'in', [user.id]),
-             '&amp;', ('warehouse_id.workshop_task_technician_ids', 'in', [user.id]),
-             ('staff_ids', 'in', user.sudo().employee_ids.ids)]
-            if user.has_group('work_orders.group_workshop_employee')
-            and not user.has_group('work_orders.group_work_order_viewer_all') else [])</field>
+        <field name="domain_force">[('company_id', 'in', company_ids)] + user._workshop_domain('task')</field>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="work_order_task_change_rule" model="ir.rule">
+        <field name="name">Task warehouse management</field>
+        <field name="model_id" ref="model_car_workorder_service"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)] + user._workshop_domain('task_write')</field>
+        <field name="perm_read" eval="False"/>
+    </record>
+    <record id="workshop_scope_company" model="ir.rule">
+        <field name="name">Manage responsibilities in active companies</field>
+        <field name="model_id" ref="model_workshop_access_scope"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
     </record>
 
     <record id="work_order_employee_service_rule" model="ir.rule">

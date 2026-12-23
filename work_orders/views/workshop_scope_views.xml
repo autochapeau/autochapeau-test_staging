@@ -1,0 +1,47 @@
+<odoo>
+    <record id="workshop_scope_tree" model="ir.ui.view">
+        <field name="name">workshop.access.scope.tree</field>
+        <field name="model">workshop.access.scope</field>
+        <field name="arch" type="xml">
+            <tree string="Workshop Responsibilities">
+                <field name="user_id"/>
+                <field name="level"/>
+                <field name="workshop_id"/>
+                <field name="all_branches"/>
+                <field name="branch_ids" widget="many2many_tags"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </tree>
+        </field>
+    </record>
+    <record id="workshop_scope_form" model="ir.ui.view">
+        <field name="name">workshop.access.scope.form</field>
+        <field name="model">workshop.access.scope</field>
+        <field name="arch" type="xml">
+            <form string="Workshop Responsibility">
+                <sheet>
+                    <div class="alert alert-info" role="alert">These responsibilities replace the user's warehouse permissions for orders and tasks. Add every required assignment. Only a branch manager may manage mixed orders.</div>
+                    <group>
+                        <group>
+                            <field name="company_id" options="{'no_create': True}"/>
+                            <field name="user_id" options="{'no_create': True}"/>
+                            <field name="level"/>
+                        </group>
+                        <group>
+                            <field name="workshop_id" required="level != 'branch'" invisible="level == 'branch'" options="{'no_create': True}"/>
+                            <field name="all_branches" invisible="level == 'branch'"/>
+                            <field name="branch_ids" invisible="all_branches" required="not all_branches" widget="many2many_tags" options="{'no_create': True}"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="workshop_scope_action" model="ir.actions.act_window">
+        <field name="name">Workshop Responsibilities</field>
+        <field name="res_model">workshop.access.scope</field>
+        <field name="view_mode">tree,form</field>
+    </record>
+    <menuitem id="workshop_scope_menu" name="Workshop Responsibilities"
+              parent="car_work_order_menu_configuration" action="workshop_scope_action"
+              groups="base.group_system" sequence="60"/>
+</odoo>

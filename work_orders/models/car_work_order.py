@@ -2,7 +2,7 @@ import logging
 import time
 import functools
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.fields import Command
 from odoo.tools.float_utils import float_compare
 from odoo.tools.misc import formatLang
@@ -498,6 +498,8 @@ class CarWorkOrder(models.Model):
         return res
 
     def create(self, vals):
+        if not self.env.su and {"sole_workshop_id", "scope_workshop_ids", "warehouse_id"} & vals.keys():
+            raise AccessError(_("The work order scope is computed from its branch and services."))
         # Always propagate branch from checkin for main work order
         if not vals.get("parent_id"):
             name = self.env["ir.sequence"].next_by_code("car.work.order.seq")

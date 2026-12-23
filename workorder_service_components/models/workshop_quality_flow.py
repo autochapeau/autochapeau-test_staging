@@ -52,6 +52,7 @@ class FinalCheckItem(models.Model):
             orders = self.sudo().workorder_id.filtered("material_preparation_enabled")
             if orders and not (self.env.su or self.env.user.has_group(_MANAGER)):
                 raise AccessError(_("Only the workshop manager can complete the general inspection."))
+            orders.with_env(self.env).check_access_rule("write")
             if orders.filtered(lambda order: order.state != "quality"):
                 raise UserError(_("The general inspection is available after all service tasks are finished."))
         return super().write(vals)
@@ -107,7 +108,10 @@ class WorkOrderService(models.Model):
     _inherit = "car.workorder.service"
 
     def _check_workshop_quality_actor(self):
-        if self.env.su or self.env.user.has_group(_MANAGER):
+        if self.env.su:
+            return
+        if self.env.user.has_group(_MANAGER):
+            self.check_access_rule("write")
             return
         user = self.env.user
         for task in self.sudo().filtered(lambda task: task.workorder_id.material_preparation_enabled):
