@@ -19,10 +19,8 @@ from . import search
 from . import country
 from . import contact_us
 from . import reset_password
+from . import yougotagift_loyalty
+from . import mylist_loyalty
 from . import tabby
 from . import sms
 from . import transfer_balance
-
-from . import hyperpay
-
-from . import gift_wallet

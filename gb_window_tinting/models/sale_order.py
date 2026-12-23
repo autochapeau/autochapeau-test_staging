@@ -5,7 +5,7 @@ from odoo.exceptions import ValidationError
 class SaleOrder(models.Model):
     _inherit = "sale.order"
 
-    def _check_tint_details_for_confirmation(self):
+    def action_confirm(self):
         for order in self:
             missing_lines = order.order_line.filtered(
                 lambda line: (
@@ -28,6 +28,4 @@ class SaleOrder(models.Model):
                     % product_names
                 )
 
-    def action_confirm(self):
-        self._check_tint_details_for_confirmation()
         return super().action_confirm()

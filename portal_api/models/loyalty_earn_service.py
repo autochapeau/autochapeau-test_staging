@@ -6,7 +6,6 @@ import logging
 import uuid
 from base64 import b64encode
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytz
 import requests
@@ -15,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from odoo import models
+from odoo.tools.misc import file_path
 
 _logger = logging.getLogger(__name__)
 
@@ -26,8 +26,6 @@ class LoyaltyEarnService(models.AbstractModel):
     def earn_alrajhi(self, phone, amount, branch_code=None):
         """Credit Alrajhi Mokafaa via earn-by-sar. Returns dict with success bool."""
         ICP = self.env["ir.config_parameter"].sudo()
-        if ICP.get_param("database.is_neutralized") in ("true", "True", "1"):
-            return {"success": False, "message": "Mokafaa is unavailable in this test database."}
         base_url = ICP.get_param("alrajhi_loyalty_url")
         partner_code = ICP.get_param("alrajhi_reward.partnerCode")
         location_code = (
@@ -53,8 +51,9 @@ class LoyaltyEarnService(models.AbstractModel):
         }
         try:
             payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            private_key_path = Path("/run/secrets/mokafaa_signing_key")
-            private_key = load_pem_private_key(private_key_path.read_bytes(), password=None)
+            private_key_path = file_path("portal_api/static/src/alrajhi/privateKey.pem")
+            with open(private_key_path, "rb") as key_file:
+                private_key = load_pem_private_key(key_file.read(), password=None)
             signed_hash = private_key.sign(payload_bytes, padding.PKCS1v15(), hashes.SHA256())
             signature_base64 = base64.b64encode(signed_hash).decode("utf-8")
 
@@ -86,9 +85,9 @@ class LoyaltyEarnService(models.AbstractModel):
                 or "AlRajhi loyalty error",
                 "response": data,
             }
-        except Exception as error:
-            _logger.warning("Mokafaa accrual did not complete (%s)", type(error).__name__)
-            return {"success": False, "message": "Mokafaa reward could not be recorded."}
+        except Exception as exc:
+            _logger.exception("Alrajhi earn failed")
+            return {"success": False, "message": str(exc)}
 
     def _generate_alrajhi_reward_token(self):
         ICP = self.env["ir.config_parameter"].sudo()
@@ -160,17 +159,14 @@ class LoyaltyEarnService(models.AbstractModel):
     def _qitaf_http_post(self, endpoint, json_body=None):
         ICP = self.env["ir.config_parameter"].sudo()
         base_url = ICP.get_param("qitaf_loyalty_url")
-        if ICP.get_param("database.is_neutralized") in ("true", "True", "1") or not base_url or not base_url.startswith("https://"):
-            return {"success": False, "message": "Live Qitaf is unavailable on this database."}
-        client_cert = ICP.get_param("qitaf.client_cert_file", "/run/secrets/qitaf-client-cert.pem")
-        client_key = ICP.get_param("qitaf.client_key_file", "/run/secrets/qitaf-client-key.pem")
-        ca_cert = ICP.get_param("qitaf.ca_file") or True
+        client_cert = file_path("portal_api/static/src/certs/qitaf_client_cert.pem")
+        client_key = file_path("portal_api/static/src/certs/qitaf_client_key.key")
+        ca_cert = file_path("portal_api/static/src/certs/qitaf-ca-chain.crt")
         headers = self._qitaf_default_headers()
         response = requests.post(
             f"{base_url}{endpoint}",
             cert=(client_cert, client_key),
             verify=ca_cert,
-            allow_redirects=False,
             headers=headers,
             json=json_body,
             timeout=15,

@@ -18,25 +18,20 @@ class PortalPayment(http.Controller):
     @http.route("/v1/payment", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*")
     @authorization_required
     def v1_payment(self):
+        def _to_float(value, default=0.0):
+            try:
+                return float(value if value not in (None, "") else default)
+            except Exception:
+                return float(default)
+
         user = request.env["res.users"].sudo().browse(request.uid)
         data = json.loads(request.httprequest.data)
         required_keys = ["cart_id", "amount", "payment_type", "loyalty_type"]
         check_required_data = check_params(data, required_keys)
         if check_required_data:
             return make_json_response(422, check_required_data)
-        if data.get("payment_type") == "hyperpay":
-            return make_json_response(422, "Confirm HyperPay payments through the checkout.")
         sale_order = request.env["sale.order"].sudo().search(
-            [("cart_id", "=", data.get("cart_id")), ("partner_id", "=", user.partner_id.id)], limit=1)
-        return self._record_payment(sale_order, data)
-
-    def _record_payment(self, sale_order, data, verified=False):
-        def _to_float(value, default=0.0):
-            try:
-                return float(value if value not in (None, "") else default)
-            except (TypeError, ValueError):
-                return float(default)
-
+            [("cart_id", "=", data.get("cart_id"))], limit=1)
         if not sale_order:
             return make_json_response(400, "Cart does not exist")
         if sale_order.state not in ("draft", "sent"):
@@ -92,7 +87,7 @@ class PortalPayment(http.Controller):
             # Create payment transaction and validated it
             provider = request.env.ref(
                 "portal_api.payment_provider_portal_gateways").sudo()
-            payment_journal = (collection_method.resolve_journal() if verified else provider.journal_id) or request.env["account.journal"].sudo().search(
+            payment_journal = provider.journal_id or request.env["account.journal"].sudo().search(
                 [
                     ("type", "in", ["bank", "cash"]),
                     ("company_id", "=", sale_company.id),
@@ -160,7 +155,8 @@ class PortalPayment(http.Controller):
             # Create customer payment and validated it
             payment_values = {
                 "payment_type": "inbound",
-                "partner_type": "customer",
+                "contact_type": "customer",
+                # "contact_partner_type": "customer",
                 "amount": amount,
                 "date": fields.Datetime.now(),
                 # todo: check journal_id without a company_id
@@ -169,12 +165,6 @@ class PortalPayment(http.Controller):
                 "payment_transaction_id": transaction.id,
                 "partner_id": sale_order.partner_id.id,
             }
-            if verified:
-                payment_values.update({
-                    "currency_id": sale_order.currency_id.id,
-                    "payment_method_line_id": collection_method.get_payment_method_line(payment_journal).id,
-                    "ref": transaction.reference,
-                })
             # TODO: Replace SUPERUSER_ID with a user that has the correct access rights.
             payment = request.env["account.payment"].with_user(
                 SUPERUSER_ID).create(payment_values)
@@ -216,15 +206,12 @@ class PortalPayment(http.Controller):
             sale_order.write({"loyalty_type": loyalty_type})
             if loyalty_type != "autochapeau":
                 sale_order.coupon_point_ids.sudo().unlink()
-            confirmation_user = sale_order.user_id if verified and sale_order.user_id else SUPERUSER_ID
-            sale_order.with_user(confirmation_user).with_company(sale_company).sudo().action_confirm()
+            sale_order.with_user(SUPERUSER_ID).action_confirm()
             result = {"message": "success"}
             if sale_order.state in ("draft", "sent"):
                 result["order_confirmation_pending"] = True
             return make_json_response(200, result)
         except Exception as e:
-            if verified:
-                raise
             request.env.cr.rollback()
             return make_json_response(422, {"message": str(e)})
 
