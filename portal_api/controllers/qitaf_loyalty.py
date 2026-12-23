@@ -1,106 +1,133 @@
-import json
+import re
+from pathlib import Path
 import uuid
 from base64 import b64encode
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytz
 import requests
 
-from odoo import http
+from odoo import fields, http
 from odoo.http import request
-from odoo.tools.misc import file_path
+from odoo.exceptions import UserError
 
-from .common import authorization_required, check_params, make_json_response
+from .common import authorization_required, make_json_response
 
 
 class QitafLoyaltyAPI(http.Controller):
     @http.route("/v1/qitaf/loyalty/otp", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*")
     @authorization_required
     def v1_qitaf_loyalty_otp(self):
-        data = json.loads(request.httprequest.data)
-        if data.get("phone"):
-            # Send OTP request
-            response = self.generate_redemption_otp(phone=self.parse_phone(data.get("phone")))
-            if response.get("success"):
-                response_data = {"message": "Success"}
-                return make_json_response(200, response_data)
-            else:
-                response_error = ""
-                if response.get("error"):
-                    response_error = response.get("error")[0]
-                    if response_error.get("code"):
-                        response_error["code"] = int(response_error.get("code"))
-                return make_json_response(response.get("status_code", 422), {"message": response_error})
+        data = request.httprequest.get_json(silent=True)
+        phone = data.get("phone") if isinstance(data, dict) else None
+        if not isinstance(phone, str) or not re.fullmatch(r"9665[0-9]{8}", phone):
+            return make_json_response(422, "Enter a valid Saudi mobile number.")
+        user = request.env.user
+        model = request.env["portal.wallet.redemption"].sudo()
+        record = model.browse()
+        try:
+            request.env.cr.execute("UPDATE res_partner SET write_date = write_date WHERE id = %s", [user.partner_id.id])
+            open_records = model.search([
+                ("owner_id", "=", user.id), ("provider", "=", "qitaf"),
+                ("state", "in", ["ready", "processing", "verified", "review"]),
+            ])
+            if open_records.filtered(lambda row: row.state != "ready"):
+                return make_json_response(409, "The previous redemption is awaiting verification.")
+            open_records.unlink()
+            record, _ = model._claim(user, "qitaf", uuid.uuid4().hex)
+            response = self.generate_redemption_otp(phone=self.parse_phone(phone))
+        except (UserError, requests.RequestException, ValueError):
+            if record:
+                record.unlink()
+            return make_json_response(422, "Qitaf authorization is unavailable.")
+        if not response.get("success"):
+            record.unlink()
+            return make_json_response(422, {"message": {"code": self._error_code(response)}})
+        record.write({
+            "phone": phone, "state": "ready",
+            "expires_at": fields.Datetime.now() + timedelta(minutes=10),
+        })
+        return make_json_response(200, {"message": "Success", "otp_token": record.reference})
 
-    @http.route("/v1/qitaf/loyalty/redeem", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*")
+    @http.route("/v1/qitaf/loyalty/redeem", type="json", auth="none", csrf=False, methods=["POST"])
     @authorization_required
     def v1_qitaf_loyalty_redeem(self):
-        data = json.loads(request.httprequest.data)
-        required_keys = ["phone", "otp", "amount"]
-        check_required_data = check_params(data, required_keys)
-        if check_required_data:
-            return make_json_response(422, check_required_data)
-        response = self.redeem_qitaf_points(
-            phone=self.parse_phone(data.get("phone")), otp=data.get("otp"), amount=data.get("amount")
-        )
-        if response.get("success"):
-            partner = request.env.user.partner_id.sudo()
-            # Amount comes in negative value
-            points_amount = float(data.get("amount"))
-            partner.wallet_card_id.points += points_amount
-            partner.loyalty_exchange_log_ids = [
-                (
-                    0,
-                    0,
-                    {
-                        "type": "qitaf_loyalty_exchange",
-                        "points": points_amount,
-                        "amount": data.get("amount"),
-                        "card_destination_id": partner.wallet_card_id.id,
-                    },
-                )
-            ]
-            response_data = {"message": "Success"}
-            return make_json_response(200, response_data)
-        else:
-            response_error = ""
-            if response.get("error"):
-                response_error = response.get("error")[0]
-                if response_error.get("code"):
-                    response_error["code"] = int(response_error.get("code"))
-            return make_json_response(response.get("status_code", 422), {"message": response_error})
+        data = request.httprequest.get_json(silent=True)
+        if not isinstance(data, dict):
+            return make_json_response(422, "Invalid redemption request.")
+        reference, otp = data.get("otp_token"), data.get("otp")
+        if not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{32}", reference):
+            return make_json_response(422, "Request a new verification code.")
+        if not isinstance(otp, str) or not re.fullmatch(r"[0-9]{4}", otp):
+            return make_json_response(422, "Enter a four-digit verification code.")
+        model = request.env["portal.wallet.redemption"].sudo()
+        record = model.search([
+            ("provider", "=", "qitaf"), ("reference", "=", reference), ("owner_id", "=", request.env.uid),
+        ], limit=1)
+        if not record:
+            return make_json_response(404, "Redemption not found.")
+        request.env.cr.execute("SELECT id FROM portal_wallet_redemption WHERE id = %s FOR UPDATE", [record.id])
+        record.invalidate_recordset()
+        if record.state in ("verified", "credited"):
+            return self._settle(record)
+        if record.state in ("review", "processing"):
+            return make_json_response(409, "Redemption is awaiting verification. Do not retry the provider.")
+        if record.state != "ready" or record.expires_at <= fields.Datetime.now():
+            return make_json_response(422, "Request a new verification code.")
+        try:
+            amount = model._positive_amount(data.get("amount"))
+            user = request.env.user
+            if user.partner_id._ensure_wallet_card(user.company_id) != record.card_id:
+                raise UserError("The wallet changed. Request a new verification code.")
+        except UserError as error:
+            return make_json_response(422, str(error))
+        record.write({"state": "processing", "amount": float(amount)})
+        request.env.cr.commit()
+        try:
+            response = self.redeem_qitaf_points(self.parse_phone(record.phone), otp, float(amount), record.reference)
+            if response.get("success"):
+                result = response.get("data")
+                if (
+                    not isinstance(result, dict)
+                    or model._positive_amount(result.get("Amount", result.get("amount"))) != amount
+                    or not result.get("TransactionId", result.get("transaction_id"))
+                ):
+                    raise UserError("Qitaf result does not match the redemption.")
+                record._store_verified(amount, str(result.get("TransactionId", result.get("transaction_id"))))
+                request.env.cr.commit()
+                return self._settle(record)
+            failure = self._error_code(response)
+            if failure in (1007, 1012, 1014, 1015, 1030, 2007):
+                record.state = "ready"
+                if failure == 2007:
+                    record.expires_at = fields.Datetime.now()
+                return make_json_response(422, {"message": {"code": failure}})
+        except (UserError, requests.RequestException, ValueError, TypeError, AttributeError):
+            pass
+        record.state = "review"
+        return make_json_response(409, "Redemption is awaiting verification. Do not retry the provider.")
 
-    @http.route("/v1/qitaf/loyalty/reward", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*")
+    def _settle(self, record):
+        try:
+            with request.env.cr.savepoint():
+                record._credit(record.amount, "qitaf_loyalty_exchange")
+        except UserError:
+            return make_json_response(409, "Redemption was verified and is awaiting wallet credit.")
+        return make_json_response(200, {"message": "Success", **record._result()})
+
+    @staticmethod
+    def _error_code(response):
+        errors = response.get("error")
+        if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+            code = errors[0].get("code")
+            if str(code).isdigit():
+                return int(code)
+        return None
+
+    @http.route("/v1/qitaf/loyalty/reward", type="json", auth="none", methods=["POST"])
     @authorization_required
     def v1_qitaf_loyalty_reward(self):
-        data = json.loads(request.httprequest.data)
-        required_keys = ["phone", "amount"]
-        check_required_data = check_params(data, required_keys)
-        if check_required_data:
-            return make_json_response(422, check_required_data)
-        endpoint = "/api/v1/earn/reward"
-        qitaf_branch_id = request.env["ir.config_parameter"].sudo().get_param("qitaf_branch_id")
-        qitaf_terminal_id = request.env["ir.config_parameter"].sudo().get_param("qitaf_terminal_id")
-        mobile = self.parse_phone(data.get("phone"))
-        amount = data.get("amount")
-        payload = {
-            "Amount": amount,
-            "RequestDate": self.get_current_request_date(),
-            "Msisdn": mobile,
-            "BranchId": qitaf_branch_id,
-            "TerminalId": qitaf_terminal_id,
-        }
-        response = self.http_post(endpoint, headers=self.get_default_headers(), json=payload)
-        if response.get("success"):
-            response_data = {"message": "Success", "reward_data": response.get("data")}
-            return make_json_response(200, response_data)
-        else:
-            response_error = ""
-            if response.get("error"):
-                response_error = response.get("error")[0]
-                if response_error.get("code"):
-                    response_error["code"] = int(response_error.get("code"))
-            return make_json_response(response.get("status_code", 422), {"message": response_error})
+        return make_json_response(410, "Rewards are granted through the invoice workflow.")
 
     ##########################
     # Qitaf Helper functions #
@@ -121,7 +148,7 @@ class QitafLoyaltyAPI(http.Controller):
         except ValueError:
             data = {"error": "Invalid JSON response", "status_code": response.status_code}
 
-        if response.ok:
+        if 200 <= response.status_code < 300 and isinstance(data, dict) and not data.get("errors") and not data.get("error"):
             return {"success": True, "data": data}
         else:
             return {
@@ -132,9 +159,14 @@ class QitafLoyaltyAPI(http.Controller):
 
     def http_post(self, endpoint, headers=None, data=None, json=None):
         BASE_URL = request.env["ir.config_parameter"].sudo().get_param("qitaf_loyalty_url")
-        client_cert = file_path("portal_api/static/src/certs/qitaf_client_cert.pem")
-        client_key = file_path("portal_api/static/src/certs/qitaf_client_key.key")
-        ca_cert = file_path("portal_api/static/src/certs/qitaf-ca-chain.crt")
+        config = request.env["ir.config_parameter"].sudo()
+        if config.get_param("database.is_neutralized") in ("true", "True", "1") or not BASE_URL or not BASE_URL.startswith("https://"):
+            raise UserError("Live Qitaf is unavailable on this database.")
+        client_cert = config.get_param("qitaf.client_cert_file", "/run/secrets/qitaf-client-cert.pem")
+        client_key = config.get_param("qitaf.client_key_file", "/run/secrets/qitaf-client-key.pem")
+        ca_cert = config.get_param("qitaf.ca_file") or True
+        if not Path(client_cert).is_file() or not Path(client_key).is_file():
+            raise UserError("Qitaf client credentials are not configured.")
         response = requests.post(
             f"{BASE_URL}{endpoint}",
             cert=(client_cert, client_key),
@@ -142,7 +174,8 @@ class QitafLoyaltyAPI(http.Controller):
             headers=headers,
             data=data,
             json=json,
-            timeout=15,
+            timeout=(4, 12),
+            allow_redirects=False,
         )
         return self.parse_response(response)
 
@@ -174,7 +207,7 @@ class QitafLoyaltyAPI(http.Controller):
         return self.http_post(endpoint, headers=self.get_default_headers(), json=payload)
 
     # API Function: Redeem Qitaf points
-    def redeem_qitaf_points(self, phone, otp, amount, api_version=1):
+    def redeem_qitaf_points(self, phone, otp, amount, reference, api_version=1):
         endpoint = f"/api/v{api_version}/redemption/redeem"
         qitaf_branch_id = request.env["ir.config_parameter"].sudo().get_param("qitaf_branch_id")
         qitaf_terminal_id = request.env["ir.config_parameter"].sudo().get_param("qitaf_terminal_id")
@@ -186,4 +219,6 @@ class QitafLoyaltyAPI(http.Controller):
             "BranchId": qitaf_branch_id,
             "TerminalId": qitaf_terminal_id,
         }
-        return self.http_post(endpoint, headers=self.get_default_headers(), json=payload)
+        headers = self.get_default_headers()
+        headers["GlobalId"] = str(uuid.UUID(reference))
+        return self.http_post(endpoint, headers=headers, json=payload)

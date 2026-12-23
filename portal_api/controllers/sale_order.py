@@ -59,18 +59,6 @@ class SaleOrderAPI(http.Controller):
             line_vals["tint_detail_ids"] = tint_commands
         return (0, 0, line_vals)
 
-    def _find_partner_draft_cart(self, partner, cart_id=None):
-        """Return the partner draft website cart (sale.order)."""
-        SaleOrder = request.env["sale.order"].sudo()
-        domain = [
-            ("partner_id", "=", partner.id),
-            ("state", "=", "draft"),
-            ("cart_id", "!=", False),
-        ]
-        if cart_id:
-            domain.append(("cart_id", "=", cart_id))
-        return SaleOrder.search(domain, order="write_date desc, id desc", limit=1)
-
     def _serialize_cart(self, sale_order):
         """Payload compatible with website hydrateCart()."""
         if not sale_order:
@@ -84,6 +72,7 @@ class SaleOrderAPI(http.Controller):
                 "services": [],
                 "products": [],
                 "amount_total": 0.0,
+                "amount_tax": 0.0,
             }
 
         services = []
@@ -138,6 +127,7 @@ class SaleOrderAPI(http.Controller):
             "services": services,
             "products": products,
             "amount_total": sale_order.amount_total,
+            "amount_tax": sale_order.amount_tax,
         }
 
     def _sync_draft_cart(self, data):
@@ -183,10 +173,10 @@ class SaleOrderAPI(http.Controller):
             )
         sale_order_vals["order_line"] = order_lines
 
-        sale_order = self._find_partner_draft_cart(partner, cart_id=cart_id)
+        sale_order = request.env["sale.order"]._find_partner_draft_cart(partner, cart_id=cart_id)
         if not sale_order:
             # Reuse latest draft cart for this partner if cart_id changed locally
-            sale_order = self._find_partner_draft_cart(partner)
+            sale_order = request.env["sale.order"]._find_partner_draft_cart(partner)
             if sale_order:
                 sale_order_vals["cart_id"] = cart_id
 
@@ -216,11 +206,11 @@ class SaleOrderAPI(http.Controller):
         partner = request.env.user.partner_id
         try:
             if request.httprequest.method == "GET":
-                sale_order = self._find_partner_draft_cart(partner)
+                sale_order = request.env["sale.order"]._find_partner_draft_cart(partner)
                 return make_response(200, self._serialize_cart(sale_order))
 
             if request.httprequest.method == "DELETE":
-                sale_order = self._find_partner_draft_cart(partner)
+                sale_order = request.env["sale.order"]._find_partner_draft_cart(partner)
                 if sale_order:
                     sale_order.order_line.unlink()
                     # Keep draft header so cart_id can be reused, or unlink if empty
@@ -294,10 +284,8 @@ class SaleOrderAPI(http.Controller):
 
         sale_order_vals["order_line"] = order_lines
         try:
-            sale_order = (
-                request.env["sale.order"]
-                .sudo()
-                .search([("cart_id", "=", data.get("cart_id")), ("state", "=", "draft")])
+            sale_order = request.env["sale.order"]._find_partner_draft_cart(
+                request.env.user.partner_id, cart_id=data["cart_id"],
             )
             if sale_order:
                 sale_order.sudo().write(sale_order_vals)
@@ -326,15 +314,14 @@ class SaleOrderAPI(http.Controller):
         cart_id = data.get("cart_id")
         coupon = data.get("coupon", False)
         partner = request.env.user.partner_id
+        sale_order = request.env["sale.order"]._find_partner_draft_cart(partner, cart_id=cart_id)
+        if not sale_order:
+            return make_json_response(422, {"message": "Invalid Order ID"})
         if not coupon:
             if partner.loyalty_card_id:
                 coupon = partner.loyalty_card_id.code
             else:
                 return make_json_response(422, {"message": "No rewards available for this customer!"})
-        sale_order = request.env["sale.order"].sudo().search(
-            [("cart_id", "=", cart_id), ("state", "=", "draft")])
-        if not sale_order:
-            return make_json_response(422, {"message": "Invalid Order ID"})
         amount_before_coupon = sale_order.amount_total
         # apply coupon
         status = sale_order._try_apply_code(coupon)
