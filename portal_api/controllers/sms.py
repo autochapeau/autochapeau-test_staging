@@ -11,8 +11,11 @@ _logger = logging.getLogger(__name__)
 
 def send_sms(phone, message=None):
     """Send SMS to the given phone number using a custom SMS API."""
-    infinito_client_id = request.env["ir.config_parameter"].sudo().get_param("infinito_client_id", "")
-    infinito_client_password = request.env["ir.config_parameter"].sudo().get_param("infinito_client_password", "")
+    config = request.env["ir.config_parameter"].sudo()
+    if config.get_param("database.is_neutralized") in ("True", "true", "1"):
+        return False
+    infinito_client_id = config.get_param("infinito_client_id", "")
+    infinito_client_password = config.get_param("infinito_client_password", "")
 
     # Evaluate the message template
     formatted_message = message

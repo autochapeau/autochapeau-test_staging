@@ -1,213 +1,251 @@
-import base64
-import json
-import uuid
-from datetime import datetime, timedelta, timezone
+import logging
+import re
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from math import isfinite
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import requests
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from psycopg2 import OperationalError, errors
 
-from odoo import http
+from odoo import fields, http
+from odoo.exceptions import UserError
 from odoo.http import request
-from odoo.tools.misc import file_path
 
 from .common import authorization_required, check_params, make_json_response
 
+_logger = logging.getLogger(__name__)
+DECLINE_CODES = {204, 301, 303}
+
 
 class AlrajhiLoyaltyAPI(http.Controller):
-    @http.route("/v1/alrajhi/loyalty/otp", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*")
+    def _configuration(self):
+        config = request.env["ir.config_parameter"].sudo()
+        if config.get_param("database.is_neutralized") in ("true", "True", "1"):
+            raise UserError("Mokafaa is unavailable in this test database.")
+        base_url = config.get_param("alrajhi_loyalty_url", "").rstrip("/")
+        merchant = config.get_param("alrajhi_loyalty_merchant_token")
+        parsed = urlsplit(base_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or not merchant:
+            raise UserError("Mokafaa is unavailable.")
+        return config, base_url, merchant
+
+    def _oauth_token(self, config, base_url):
+        token = config.get_param("alrajhi_loyalty_oauth_token")
+        try:
+            expiry = datetime.fromisoformat(config.get_param("alrajhi_loyalty_oauth_token_expire_date", ""))
+        except ValueError:
+            expiry = None
+        if token and expiry and expiry > datetime.now() + timedelta(seconds=30):
+            return token
+        client_id = config.get_param("alrajhi.client_id")
+        client_secret = config.get_param("alrajhi.client_secret")
+        if not client_id or not client_secret:
+            raise UserError("Mokafaa is unavailable.")
+        reply = requests.post(
+            f"{base_url}/api-factory/prod/loyalty-redemption/oauth2/token",
+            data={
+                "grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret,
+                "scope": "customer-authorization otp-validation redemption-transaction-reversal redemption-transactions",
+            },
+            timeout=(4, 12), allow_redirects=False,
+        )
+        data = reply.json()
+        if not 200 <= reply.status_code < 300 or not isinstance(data, dict) or not isinstance(data.get("access_token"), str):
+            raise UserError("Mokafaa did not authorize the request.")
+        token = data["access_token"]
+        expires_at = datetime.now() + timedelta(seconds=int(data.get("expires_in", 3600)))
+        config.set_param("alrajhi_loyalty_oauth_token", token)
+        config.set_param("alrajhi_loyalty_oauth_token_expire_date", expires_at.strftime("%Y-%m-%d %H:%M:%S"))
+        return token
+
+    def _post(self, base_url, operation, token, merchant, data):
+        response = requests.post(
+            f"{base_url}/api-factory/prod/blu-loyalty/1.0.0/{operation}",
+            json=data,
+            headers={"Authorization": "Bearer " + token, "merchantToken": merchant},
+            timeout=(4, 12), allow_redirects=False,
+        )
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Unexpected Mokafaa response.")
+        return 200 <= response.status_code < 300, result
+
+    def _error_code(self, result):
+        try:
+            return int(result.get("errorCode") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @http.route("/v1/alrajhi/loyalty/otp", type="json", auth="none", csrf=False, methods=["POST"])
     @authorization_required
     def v1_alrajhi_loyalty_otp(self):
-        data = json.loads(request.httprequest.data)
-        if data.get("phone"):
-            # Send OTP request
-            base_url = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_url")
-            oauth_token = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_oauth_token")
-            merchant_token = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_merchant_token")
-            client_id = request.env["ir.config_parameter"].sudo().get_param("alrajhi.client_id")
-            client_secret = request.env["ir.config_parameter"].sudo().get_param("alrajhi.client_secret")
-            alrajhi_vals = {"mobile": data.get("phone"), "currency": "SAR", "lang": "en", "mappingPosID": "1001"}
-            url = f"{base_url}/api-factory/prod/blu-loyalty/1.0.0/customer-authorization"
-            headers = {
-                "Authorization": "Bearer " + oauth_token,
-                "merchantToken": merchant_token,
-                "Content-Type": "application/json",
-            }
-            try:
-                oauth_token_expire_date = (
-                    request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_oauth_token_expire_date")
-                )
-                oauth_token_expire_date = datetime.strptime(oauth_token_expire_date, "%Y-%m-%d %H:%M:%S")
-                if datetime.now() > oauth_token_expire_date:
-                    # Generate Oauth token
-                    token_vals = {
-                        "grant_type": "client_credentials",
-                        "scope": "customer-authorization otp-validation redemption-transaction-reversal redemption-transactions",
-                        "client_id": client_id,
-                        "client_secret": client_secret,
-                    }
-                    token_hearder = {"Content-Type": "application/x-www-form-urlencoded"}
-                    token_url = f"{base_url}/api-factory/prod/loyalty-redemption/oauth2/token"
-                    token_response = requests.post(token_url, data=token_vals, headers=token_hearder, timeout=15)
-                    token_response_content = json.loads(token_response.content)
-                    if not token_response.ok:
-                        return make_json_response(422, {"message": token_response_content})
-                    request.env["ir.config_parameter"].sudo().set_param(
-                        "alrajhi_loyalty_oauth_token", token_response_content.get("access_token")
-                    )
-                    expire_duration = token_response_content.get("token_response_content", 3600)
-                    expire_date = datetime.now() + timedelta(seconds=int(expire_duration))
-                    request.env["ir.config_parameter"].sudo().set_param(
-                        "alrajhi_loyalty_oauth_token_expire_date", expire_date.strftime("%Y-%m-%d %H:%M:%S")
-                    )
-                    # Update the headers
-                    headers["Authorization"] = "Bearer " + token_response_content.get("access_token")
-                response = requests.post(url, json=alrajhi_vals, headers=headers, timeout=15)
-            except Exception as e:
-                request.env.cr.rollback()
-                return make_json_response(422, {"message": str(e)})
-            response = json.loads(response.content)
-            if response.get("otp"):
-                response_data = {"otp_token": response.get("otp").get("otp_token")}
-                return make_json_response(200, response_data)
-            elif response.get("errorCode"):
-                message_response = {"code": int(response.get("errorCode")), "description": response.get("message")}
-                return make_json_response(422, {"message": message_response})
-            elif response.get("httpCode"):
-                message_response = {
-                    "code": int(response.get("httpCode")),
-                    "description": response.get("moreInformation"),
-                }
-                return make_json_response(422, {"message": message_response})
+        data = request.httprequest.get_json()
+        phone = data.get("phone") if isinstance(data, dict) else None
+        if not isinstance(phone, str) or not re.fullmatch(r"9665[0-9]{8}", phone):
+            return make_json_response(422, "Enter a valid Saudi mobile number.")
+        user = request.env.user
+        redemptions = request.env["portal.mokafaa.redemption"].sudo()
+        outstanding = self._open_debit(redemptions, user.id)
+        if outstanding:
+            return self._pending(outstanding)
+        if user.company_id.currency_id.name != "SAR":
+            return make_json_response(422, "Mokafaa requires a SAR wallet.")
+        try:
+            config, base_url, merchant = self._configuration()
+            card = user.partner_id._ensure_wallet_card(user.company_id)
+            token = self._oauth_token(config, base_url)
+            ok, result = self._post(base_url, "customer-authorization", token, merchant, {
+                "mobile": phone, "currency": "SAR", "lang": "en", "mappingPosID": "1001",
+            })
+        except UserError as error:
+            return make_json_response(422, str(error))
+        except (requests.RequestException, ValueError, TypeError):
+            return make_json_response(422, "Mokafaa authorization is unavailable.")
+        otp = result.get("otp")
+        provider_token = otp.get("otp_token") if isinstance(otp, dict) else None
+        if not ok or not isinstance(provider_token, str) or not provider_token:
+            return make_json_response(422, {"message": {"code": self._error_code(result)}})
+        digest = sha256(provider_token.encode()).hexdigest()
+        if redemptions.search_count([("provider_token_digest", "=", digest)]):
+            return make_json_response(422, "Request a new Mokafaa verification code.")
+        redemption = redemptions.create({
+            "reference": uuid4().hex, "owner_id": user.id, "company_id": user.company_id.id,
+            "card_id": card.id, "currency_id": user.company_id.currency_id.id,
+            "provider_token": provider_token, "provider_token_digest": digest,
+            "expires_at": fields.Datetime.now() + timedelta(minutes=10),
+        })
+        return make_json_response(200, {"otp_token": redemption.reference})
 
-    @http.route(
-        "/v1/alrajhi/loyalty/redeem", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*"
-    )
+    @http.route("/v1/alrajhi/loyalty/redeem", type="json", auth="none", csrf=False, methods=["POST"])
     @authorization_required
     def v1_alrajhi_loyalty_redeem(self):
-        data = json.loads(request.httprequest.data)
-        required_keys = ["OTPValue", "OTPToken", "amount"]
-        check_required_data = check_params(data, required_keys)
-        if check_required_data:
-            return make_json_response(422, check_required_data)
-
-        base_url = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_url")
-        oauth_token = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_oauth_token")
-        merchant_token = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_merchant_token")
-
-        url = f"{base_url}/api-factory/prod/blu-loyalty/1.0.0/otp-validation"
-        headers = {
-            "Authorization": "Bearer " + oauth_token,
-            "merchantToken": merchant_token,
-            "Content-Type": "application/json",
-        }
+        data = request.httprequest.get_json()
+        if not isinstance(data, dict):
+            return make_json_response(422, "Invalid redemption request.")
+        reference, otp = data.get("OTPToken"), data.get("OTPValue")
+        if not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{32}", reference):
+            return make_json_response(422, "Request a new Mokafaa verification code.")
+        record = request.env["portal.mokafaa.redemption"].sudo().search([
+            ("reference", "=", reference), ("owner_id", "=", request.env.uid),
+        ], limit=1)
+        if not record:
+            return make_json_response(404, "Mokafaa redemption not found.")
+        request.env.cr.execute("SELECT id FROM portal_mokafaa_redemption WHERE id = %s FOR UPDATE", [record.id])
+        record.invalidate_recordset()
+        if record.state == "credited":
+            return make_json_response(200, {"message": "Success", **record._balance_result()})
+        if record.state == "verified":
+            return self._finish(record)
+        if record.state in ("processing", "review"):
+            return self._pending(record)
+        if record.state != "ready" or record.expires_at <= fields.Datetime.now():
+            return make_json_response(422, {"message": {"code": 303}})
+        if not isinstance(otp, str) or not re.fullmatch(r"[0-9]{4}", otp):
+            return make_json_response(422, {"message": {"code": 301}})
+        raw_amount = str(data.get("amount") or "")
+        if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", raw_amount):
+            return make_json_response(422, "Enter a valid SAR amount.")
+        amount = Decimal(raw_amount)
+        if amount <= 0:
+            return make_json_response(422, "Enter a positive SAR amount.")
         try:
-            response = requests.post(url, json=data, headers=headers, timeout=15)
-        except Exception as e:
-            request.env.cr.rollback()
-            return make_json_response(422, {"message": str(e)})
-        response = json.loads(response.content)
-        if response.get("message") == "Success":
-            partner = request.env.user.partner_id.sudo()
-            # Amount comes in negative value
-            points_amount = response.get("pointsAmount", 0) * (-1)
-            partner.wallet_card_id.points += float(data.get("amount"))
-            partner.loyalty_exchange_log_ids = [
-                (
-                    0,
-                    0,
-                    {
-                        "type": "alrajhi_loyalty_exchange",
-                        "points": points_amount,
-                        "amount": data.get("amount"),
-                        "card_destination_id": partner.wallet_card_id.id,
-                    },
-                )
-            ]
-            response_data = {"message": "Success"}
-            return make_json_response(200, response_data)
-        elif response.get("errorCode"):
-            message_response = {"code": int(response.get("errorCode")), "description": response.get("message")}
-            return make_json_response(422, {"message": message_response})
-        elif response.get("httpCode"):
-            message_response = {"code": int(response.get("httpCode")), "description": response.get("moreInformation")}
-            return make_json_response(422, {"message": message_response})
+            config, base_url, merchant = self._configuration()
+            card = request.env.user.partner_id._ensure_wallet_card(record.company_id)
+            if card != record.card_id:
+                raise UserError("The wallet changed. Request a new Mokafaa verification code.")
+            token = self._oauth_token(config, base_url)
+        except UserError as error:
+            return make_json_response(422, str(error))
+        except (requests.RequestException, ValueError, TypeError):
+            return make_json_response(422, "Mokafaa authorization is unavailable.")
 
-    # --------------------------------------------------------
-    #
-    # ------------------------------------------------------------
+        provider_token = record.provider_token
+        outstanding = self._open_debit(record, request.env.uid)
+        if outstanding:
+            return self._pending(outstanding)
+        try:
+            with request.env.cr.savepoint():
+                record.write({"state": "processing", "amount": float(amount)})
+        except errors.UniqueViolation as error:
+            if error.diag.constraint_name != "portal_mokafaa_one_open_debit":
+                raise
+            return make_json_response(409, "Another redemption is already in progress.")
+        # Commit the claim before charging. An HTTP retry must never repeat the bank debit.
+        request.env.cr.commit()
+        try:
+            ok, result = self._post(base_url, "otp-validation", token, merchant, {
+                "OTPValue": otp, "OTPToken": provider_token, "amount": f"{amount:.2f}",
+                "language": "ar" if data.get("language") == "ar" else "en",
+            })
+        except (requests.RequestException, ValueError):
+            record.write({"state": "review", "provider_token": False})
+            return self._pending(record)
 
-    def generate_alrajhi_reward_token(self):
-        base_url = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_url")
-        client_id = request.env["ir.config_parameter"].sudo().get_param("alrajhi.client_id")
-        client_secret = request.env["ir.config_parameter"].sudo().get_param("alrajhi.client_secret")
-        token_vals = {
-            "grant_type": "client_credentials",
-            "scope": "earn-by-sar earn-by-points earn-by-sar-and-ratio refund-earn-by-sar get-earn-trans-details get-earn-recon",
-            "client_id": client_id,
-            "client_secret": client_secret,
-        }
-        token_hearder = {"Content-Type": "application/x-www-form-urlencoded"}
-        token_url = f"{base_url}/api-factory/prod/loyalty-accruals/oauth2/token"
-        token_response = requests.post(token_url, data=token_vals, headers=token_hearder, timeout=15)
-        token_response_content = json.loads(token_response.content)
-        if not token_response.ok:
-            return False
-        return token_response_content.get("access_token")
+        code = self._error_code(result)
+        if result.get("message") != "Success" and code in DECLINE_CODES:
+            record.write({"state": "ready" if code == 301 else "declined"})
+            if record.state == "declined":
+                record.provider_token = False
+            return make_json_response(422, {"message": {"code": code}})
+        try:
+            points = float(result.get("pointsAmount"))
+            returned_amount = Decimal(str(result["amount"])) if "amount" in result else amount
+        except (TypeError, ValueError, InvalidOperation):
+            points, returned_amount = 0, None
+        transaction = result.get("transactionId")
+        reference = str(transaction)[:120] if isinstance(transaction, (str, int)) else False
+        if (
+            not ok or result.get("message") != "Success" or not isfinite(points) or points >= 0
+            or returned_amount is None or not returned_amount.is_finite() or returned_amount != amount
+            or result.get("currency", "SAR") != "SAR"
+            or (reference and request.env["portal.mokafaa.redemption"].sudo().search_count([
+                ("provider_reference", "=", reference), ("id", "!=", record.id),
+            ]))
+        ):
+            record.write({"state": "review", "provider_token": False})
+            return self._pending(record)
+        record.write({
+            "state": "verified", "redeemed_points": -points,
+            "provider_reference": reference, "provider_token": False,
+        })
+        # Preserve the confirmed response even if the local wallet transaction retries.
+        request.env.cr.commit()
+        return self._finish(record)
 
-    @http.route(
-        "/v1/alrajhi/loyalty/reward", type="json", auth="none", csrf=False, methods=["POST", "OPTIONS"], cors="*"
-    )
+    def _finish(self, record):
+        try:
+            with request.env.cr.savepoint():
+                result = record._credit_verified()
+        except OperationalError:
+            raise
+        except Exception as error:
+            _logger.warning("Mokafaa wallet posting needs review (%s, %s)", record.reference, type(error).__name__)
+            return self._pending(record)
+        return make_json_response(200, {"message": "Success", **result})
+
+    def _open_debit(self, redemptions, owner_id):
+        return redemptions.search([
+            ("owner_id", "=", owner_id), ("state", "in", ["processing", "verified", "review"]),
+        ], limit=1)
+
+    def _pending(self, record):
+        return make_json_response(202, {"message": "Mokafaa redemption is under review.", "reference": record.reference})
+
+    @http.route("/v1/alrajhi/loyalty/reward", type="json", auth="none", csrf=False, methods=["POST"])
     @authorization_required
     def v1_alrajhi_loyalty_reward(self):
-        def sign_data(hashed_data, private_key):
-            return private_key.sign(hashed_data, padding.PKCS1v15(), hashes.SHA256())
-
-        data = json.loads(request.httprequest.data)
-        required_keys = ["amount", "phone", "branch_code"]
-        check_required_data = check_params(data, required_keys)
-        if check_required_data:
-            return make_json_response(422, check_required_data)
-
-        base_url = request.env["ir.config_parameter"].sudo().get_param("alrajhi_loyalty_url")
-        partner_code = request.env["ir.config_parameter"].sudo().get_param("alrajhi_reward.partnerCode")
-        location_code = request.env["ir.config_parameter"].sudo().get_param("alrajhi_reward.locationCode")
-        location_code_dmm = request.env["ir.config_parameter"].sudo().get_param("alrajhi_reward.locationCodeDMM")
-        location_code_kho = request.env["ir.config_parameter"].sudo().get_param("alrajhi_reward.locationCodeKHO")
-        transaction_number = str(uuid.uuid4())
-        current_date = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        mobile = data.get("phone")
-        amount = data.get("amount")
-        branch_code = data.get("branch_code") or location_code or location_code_dmm or location_code_kho
-        # --- Step 1: Define the payload ---
-        payload = {
-            "partnerCode": partner_code,
-            "locationCode": branch_code,
-            "saleTrnNo": transaction_number,
-            "date": current_date,
-            "mobile": mobile,
-            "amount": amount,
-        }
-        # --- Step 2: Serialize payload in canonical form ---
-        payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        # --- Step 3: Load private key from PEM file ---
-        private_key = file_path("portal_api/static/src/alrajhi/privateKey.pem")
-        with open(private_key, "rb") as key_file:
-            private_key = load_pem_private_key(key_file.read(), password=None)
-        # --- Step 4: Sign the hash ---
-        signed_hash = sign_data(payload_bytes, private_key)
-        # --- Step 6: Encode signature in base64 ---
-        signature_base64 = base64.b64encode(signed_hash).decode("utf-8")
-        # 7 : send request
-        oauth_token = self.generate_alrajhi_reward_token()
-        url = f"{base_url}/api-factory/prod/loyalty-accruals/1.0.0/earn-by-sar"
-        headers = {
-            "Authorization": "Bearer " + oauth_token,
-            "x-signature": signature_base64,
-            "Content-Type": "application/json",
-        }
-        response = requests.post(url, json=payload, headers=headers, timeout=15)
-        status_code = response.status_code
-        response = json.loads(response.content)
-        return make_json_response(status_code, response)
+        if not request.env.user.has_group("account.group_account_manager"):
+            return make_json_response(403, "This operation requires accounting access.")
+        data = request.httprequest.get_json()
+        missing = check_params(data, ["amount", "phone", "branch_code"])
+        if missing:
+            return make_json_response(422, missing)
+        result = request.env["loyalty.earn.service"].earn_alrajhi(
+            data["phone"], data["amount"], branch_code=data["branch_code"],
+        )
+        if result.get("success"):
+            return make_json_response(200, {"message": "Success"})
+        return make_json_response(422, {"message": "Mokafaa reward could not be recorded."})
