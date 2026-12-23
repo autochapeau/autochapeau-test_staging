@@ -44,3 +44,41 @@ msgstr "لو فيه خيار من فئة %s يناسب عميلك، جرّب ت�
 #: code:addons/sales_region_commission/models/sale_commission_save.py:0
 msgid "If a higher category suits your customer, consider offering it for a chance to earn more commission."
 msgstr "لو فيه خيار من فئة أعلى يناسب عميلك، جرّب تعرضه عليه علشان تزود فرصتك في عمولة أعلى."
+
+#. module: sales_region_commission
+#: model:ir.model.fields,field_description:sales_region_commission.field_sale_order__service_commission_preview
+msgid "Service commission"
+msgstr "عمولة الخدمة"
+
+#. module: sales_region_commission
+#: model:ir.model.fields,field_description:sales_region_commission.field_sale_order__monthly_commission_total
+msgid "Total monthly commission"
+msgstr "إجمالي العمولة الشهرية"
+
+#. module: sales_region_commission
+#: model:ir.model.fields,help:sales_region_commission.field_sale_order__service_commission_preview
+msgid "Estimate on untaxed services at the category rate for 100% achievement. Does not change earnings."
+msgstr "تقدير على صافي الخدمات قبل الضريبة بنسبة التصنيف عند تحقيق 100% من الهدف. لا يغيّر العمولة المستحقة."
+
+#. module: sales_region_commission
+#: model_terms:ir.ui.view,arch_db:sales_region_commission.order_commission_preview_form
+msgid "Estimate at the 100% tier, before tax. Actual earnings may differ."
+msgstr "تقدير على الصافي قبل الضريبة وفق شريحة 100% من الهدف. قد تختلف العمولة المستحقة."
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "%s — no matching rate"
+msgstr "%s — لا توجد نسبة مطابقة"
+
+#. module: sales_region_commission
+#. odoo-python
+#: code:addons/sales_region_commission/models/sale_commission_save.py:0
+msgid "Total monthly commission — %s"
+msgstr "إجمالي العمولة الشهرية — %s"
+
+#. module: sales_region_commission
+#. odoo-javascript
+#: code:addons/sales_region_commission/static/src/sale_commission_save.js:0
+msgid "Service commission (estimate at the 100% tier)"
+msgstr "عمولة الخدمة (تقدير وفق شريحة 100% من الهدف)"

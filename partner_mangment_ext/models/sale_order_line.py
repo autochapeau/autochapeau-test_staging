@@ -15,10 +15,15 @@ class SaleOrderLine(models.Model):
         default="percent",
         required=True,
     )
-    discount_amount = fields.Monetary(
+    discount_amount = fields.Float(
         string="Discount Amount",
-        currency_field="currency_id",
+        digits=(16, 3),
     )
+
+    @api.depends("discount_type", "discount_amount")
+    def _compute_amount(self):
+        # Two fixed amounts can have the same rounded percentage.
+        return super()._compute_amount()
 
     def _discount_base_amount(self, price_unit=None, qty=None):
         self.ensure_one()
@@ -46,6 +51,10 @@ class SaleOrderLine(models.Model):
         ):
             tax_base["price_unit"] = self._amount_discount_net_price_unit()
             tax_base["discount"] = 0.0
+            if tax_base["taxes"]._use_exact_discount_base(self.discount_amount, self.currency_id):
+                tax_base["extra_context"] = dict(
+                    tax_base.get("extra_context") or {}, round_base=False, exact_amount_discount=True
+                )
         return tax_base
 
     def _prepare_base_line_for_taxes_computation(self, **kwargs):
@@ -145,13 +154,13 @@ class SaleOrderLine(models.Model):
         for line in self:
             if line.display_type or line.discount_type != "amount":
                 continue
-            if float_compare(line.discount_amount or 0.0, 0.0, precision_digits=2) < 0:
+            if float_compare(line.discount_amount or 0.0, 0.0, precision_digits=3) < 0:
                 raise ValidationError(_("Discount amount cannot be negative."))
             base = line._discount_base_amount()
             if (
                 base
                 and float_compare(
-                    line.discount_amount or 0.0, base, precision_digits=2
+                    line.discount_amount or 0.0, base, precision_digits=3
                 ) > 0
             ):
                 raise ValidationError(_(
@@ -181,4 +190,3 @@ class SaleOrderLine(models.Model):
                 line._prepare_discount_vals(vals, line=line)
             ) and result
         return result
-

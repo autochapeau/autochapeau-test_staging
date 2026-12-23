@@ -14,9 +14,9 @@ class AccountMoveLine(models.Model):
         default="percent",
         copy=True,
     )
-    discount_amount = fields.Monetary(
+    discount_amount = fields.Float(
         string="Discount Amount",
-        currency_field="currency_id",
+        digits=(16, 3),
         copy=True,
     )
 
@@ -58,12 +58,21 @@ class AccountMoveLine(models.Model):
         base = (self.price_unit or 0.0) * qty
         return max(base - amount, 0.0) / qty
 
+    def _discount_taxes(self):
+        if self.tax_ids._use_exact_discount_base(self.discount_amount, self.currency_id):
+            return self.tax_ids.with_context(round_base=False)
+        return self.tax_ids
+
     def _apply_fixed_amount_discount_on_tax_base(self, tax_base):
         """Use exact money discount while keeping Disc.% on the line for display."""
         self.ensure_one()
         if self._uses_amount_discount() and self.quantity:
             tax_base["price_unit"] = self._amount_discount_net_price_unit()
             tax_base["discount"] = 0.0
+            if tax_base["taxes"]._use_exact_discount_base(self.discount_amount, self.currency_id):
+                tax_base["extra_context"] = dict(
+                    tax_base.get("extra_context") or {}, round_base=False, exact_amount_discount=True
+                )
         return tax_base
 
     def _prepare_base_line_for_taxes_computation(self, **kwargs):
@@ -96,7 +105,7 @@ class AccountMoveLine(models.Model):
                 continue
             net_unit = line._amount_discount_net_price_unit()
             if line.tax_ids:
-                taxes_res = line.tax_ids.compute_all(
+                taxes_res = line._discount_taxes().compute_all(
                     net_unit,
                     quantity=line.quantity,
                     currency=line.currency_id,
@@ -104,10 +113,10 @@ class AccountMoveLine(models.Model):
                     partner=line.partner_id,
                     is_refund=line.is_refund,
                 )
-                line.price_subtotal = taxes_res["total_excluded"]
+                line.price_subtotal = line.currency_id.round(taxes_res["total_excluded"])
                 line.price_total = taxes_res["total_included"]
             else:
-                line.price_subtotal = line.price_total = (line.quantity or 0.0) * net_unit
+                line.price_subtotal = line.price_total = line.currency_id.round((line.quantity or 0.0) * net_unit)
 
     @api.depends(
         "tax_ids",
@@ -138,7 +147,7 @@ class AccountMoveLine(models.Model):
         for line in amount_lines:
             sign = line.move_id.direction_sign
             amount_currency = sign * line._amount_discount_net_price_unit()
-            compute_all_currency = line.tax_ids.compute_all(
+            compute_all_currency = line._discount_taxes().compute_all(
                 amount_currency,
                 currency=line.currency_id,
                 quantity=line.quantity,

@@ -66,7 +66,10 @@ patch(FormController.prototype, {
             let confirmed = false;
             this.dialogService.add(ConfirmationDialog, {
                 title: _t("Your net commission this month"),
-                body,
+                body: record.data.service_commission_preview
+                    ? [_t("Service commission (estimate at the 100% tier)"),
+                       record.data.service_commission_preview, "", body].join("\n")
+                    : body,
                 confirmLabel: _t("Continue saving"),
                 cancelLabel: _t("Back to editing"),
                 confirm: () => { confirmed = true; },

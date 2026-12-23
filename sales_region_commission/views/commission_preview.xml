@@ -1,0 +1,23 @@
+<odoo>
+    <record id="order_commission_preview_form" model="ir.ui.view">
+        <field name="name">sale.order.commission.preview</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='note_group']" position="before">
+                <group groups="sales_region_commission.group_user" invisible="user_id != uid or state == 'cancel'">
+                    <group>
+                        <field name="service_commission_preview" invisible="not service_commission_preview"/>
+                        <div class="text-muted" colspan="2" invisible="not service_commission_preview">
+                            Estimate at the 100% tier, before tax. Actual earnings may differ.
+                        </div>
+                    </group>
+                    <group>
+                        <field name="commission_currency_id" invisible="1"/>
+                        <field name="monthly_commission_total"/>
+                    </group>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>
