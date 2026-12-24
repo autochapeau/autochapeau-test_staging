@@ -31,28 +31,16 @@ jobs:
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
           test -n "$cid"
           git rev-parse HEAD
-          git diff --quiet -- partner_mangment_ext sales_region_commission
-          sudo -n docker exec -i "$cid" python3 - <<'PY'
-          from odoo.tools import config
-          import psycopg2
-          config.parse_config([])
-          db='autochapeau_prod_test'
-          conn=psycopg2.connect(dbname=db,**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
-          conn.set_session(readonly=True)
-          c=conn.cursor()
-          for sql in [
-          "select name,state,latest_version from ir_module_module where name in ('sa_edi_seller_name','partner_mangment_ext','sales_region_commission','l10n_sa_edi')",
-          "select u.id,u.active from crm_team_member t join res_users u on u.id=t.user_id where t.crm_team_id=15 and t.active",
-          "select level,percent from sale_discount_limit where active",
-          "select name,ttype from ir_model_fields where name in ('service_commission_preview','monthly_commission_total')",
-          "select id,discount_level,discount_branch_id from crm_team where id in (15,95,209)",
-          "select id,amount_total from account_move where id=118108"]:
-              try:
-                  c.execute(sql)
-                  print('CHECK',c.fetchall())
-              except Exception as e:
-                  print(type(e).__name__)
-                  conn.rollback()
-          PY
+          test "$(git rev-parse HEAD)" = "2aefc52e11a6e534e435a2a0dbdf0f3fb501a11e"
+          test -f sa_edi_seller_name/__manifest__.py
+          sudo -n docker exec "$cid" odoo -d autochapeau_prod_test -i sa_edi_seller_name --no-http --stop-after-init --max-cron-threads=0 --workers=0 --log-level=warn 2>&1 | grep -E 'ERROR|CRITICAL|Traceback|Exception|Error:|WARNING.*sa_edi_seller_name|^$' | cut -c1-180 || { rc=${PIPESTATUS[0]}; test "$rc" = 0 || exit "$rc"; }
+          echo INSTALLED
+          sudo -n docker service update --force --quiet autochapeau_staging_odoo_odoo
+          for i in {1..60}; do
+            container=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
+            if test -n "$container" && sudo -n docker exec "$container" python3 -c 'from urllib.request import Request,urlopen; assert b"name=\x22login\x22" in urlopen(Request("http://127.0.0.1:8069/web/login?db=autochapeau_prod_test",headers={"Host":"erp-test.autochapeau.com"}),timeout=6).read()' >/dev/null 2>&1; then echo READY; exit 0; fi
+            sleep 5
+          done
+          exit 1
 
           REMOTE
