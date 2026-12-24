@@ -19,6 +19,9 @@ class TestDiscountTarget(TestCommissionStudio):
             "name": "QA approval authority", "user_ids": [Command.set(self.admin.ids)],
             "max_discount_percent": 100, "company_id": self.env.company.id,
         })
+        # The inherited rollup case creates its own target for this same team and month.
+        if self._testMethodName == "test_targets_rollup_without_double_count":
+            return
         self.target = self.env["sales.commission.target"].create({
             "team_id": self.branch.id, "month": "2026-11-01", "amount": 10000,
             "member_target_ids": [Command.create({"user_id": self.alice.id, "amount": 10000})],

@@ -69,7 +69,8 @@ class TestMaintenanceParts(TransactionCase):
             "warehouse_id": self.warehouse.id,
             "order_line": [Command.create({"product_id": self.service.id, "price_unit": 500})],
         })
-        sale.write({"state": "sale"})
+        sale.action_confirm()
+        self.assertEqual(sale.state, "sale")
         order = self._order()
         order.sale_order_id = sale
         order.product_ids.filtered(lambda row: row.part_id == self.right and row.product_id == self.film).quantity = 4

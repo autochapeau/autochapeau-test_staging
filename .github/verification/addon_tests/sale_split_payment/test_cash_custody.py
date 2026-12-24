@@ -35,10 +35,14 @@ class TestCashCustody(TransactionCase):
         cls.product = cls.env["product.product"].create({"name": "QA Cash Service", "detailed_type": "service", "taxes_id": [Command.clear()]})
 
     def order(self):
-        return self.env["sale.order"].create({"partner_id": self.partner.id, "order_type": "intern",
-            "vehicle_id": self.vehicle.id, "state": "sale", "user_id": self.collector.id,
+        order = self.env["sale.order"].create({"partner_id": self.partner.id, "order_type": "intern",
+            "vehicle_id": self.vehicle.id, "user_id": self.collector.id,
             "order_line": [Command.create({"product_id": self.product.id, "product_uom_qty": 1,
                 "price_unit": 100, "tax_id": [Command.clear()]})]})
+
+        order.with_user(self.collector).action_confirm()
+        self.assertEqual(order.state, "sale")
+        return order
 
     def receipt(self):
         payment = self.env["account.payment"].create({"journal_id": self.journal.id, "amount": 100,
