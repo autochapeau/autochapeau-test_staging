@@ -119,10 +119,10 @@ jobs:
               with form.order_line.edit(0) as edit:
                   assert edit.discount_amount==191.304
                   edit.discount_amount=191.300
-              assert form.amount_total==3000.01
+              assert form.tax_totals['amount_total']==3000.01
               with form.order_line.edit(0) as edit:
                   edit.discount_amount=191.304
-              assert form.amount_total==3000
+              assert form.tax_totals['amount_total']==3000
           print('QA Arabic quotation form editable with exact total')
 
           so.with_user(142).action_confirm()
@@ -159,6 +159,7 @@ jobs:
           assert not env['sale.order'].browse(ids[:2]).exists() and not env['account.move'].browse(ids[2]).exists()
           print('QA ALL PASS ROLLED BACK')
           PY
+
 
 
           REMOTE
