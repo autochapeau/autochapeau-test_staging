@@ -44,7 +44,8 @@ jobs:
           "select count(*),count(user_id),md5(json_agg(array[id,user_id] order by id)::text) from crm_team",
           "select count(*),md5(json_agg(array[id,crm_team_id,user_id] order by id)::text) from crm_team_member",
           "select discount_level,count(*),count(user_id) from crm_team where active group by 1",
-          "select level,percent from sale_discount_limit where active"]:
+          "select t.id,count(r.id) from crm_team t left join crm_team r on r.discount_region_id=t.id and r.active where t.active and t.discount_level='region' and t.user_id is null group by t.id",
+          "select discount_level,max_discount_percent from sale_discount_limit where active"]:
            c.execute(sql)
            print('CHECK',c.fetchall())
           PY
