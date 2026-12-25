@@ -37,8 +37,14 @@ jobs:
           config.parse_config([])
           db='autochapeau_prod_test'
           conn=psycopg2.connect(dbname=db,**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
-          conn.set_session(readonly=True)
+          conn.set_session(readonly=True,autocommit=True)
           c=conn.cursor()
+          import time
+          for _ in range(70):
+           c.execute("select count(*) from ir_module_module where state='installed' and ((name='sales_team_multi_leader' and latest_version='17.0.1.1.0') or (name='sale_discount_limit' and latest_version='17.0.2.2.0'))")
+           if c.fetchone()[0]==2: break
+           time.sleep(6)
+          else: raise RuntimeError("Upgrade pending")
           for sql in [
           "select name,state,latest_version from ir_module_module where name in ('sales_team_multi_leader','sale_discount_limit','sa_edi_seller_name','partner_mangment_ext','sales_region_commission','l10n_sa_edi') order by name",
           "select count(*),count(user_id),md5(json_agg(array[id,user_id] order by id)::text) from crm_team",
@@ -49,6 +55,7 @@ jobs:
            c.execute(sql)
            print('CHECK',c.fetchall())
           PY
+          cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
           test "$(git rev-parse HEAD)" = "97ab05cbb9d6df3736bb2f2cd0fd04d3e2ea907f"
           sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
           from lxml import etree
