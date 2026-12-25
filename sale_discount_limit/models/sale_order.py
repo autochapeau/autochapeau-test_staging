@@ -242,7 +242,7 @@ class SaleOrder(models.Model):
                       '<th>%s</th><th>%s</th></tr></thead><tbody>%s</tbody></table>') % (
             _("Stage"), _("Responsible users"), _("Status"), _("Decided by"), _("Date (UTC)"), Markup("").join(rows))
 
-    @api.depends_context("uid")
+    @api.depends_context("uid", "lang")
     @api.depends("user_id", "company_id", "team_id", "state", "discount_decisions", "discount_approved",
                  "order_line.discount", "order_line.price_unit", "order_line.product_uom_qty",
                  "order_line.product_id", "order_line.display_type")
