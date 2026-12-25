@@ -47,7 +47,7 @@ class CrmTeam(models.Model):
 
     def write(self, vals):
         result = super().write(vals)
-        if {"discount_level", "discount_by_salesperson", "discount_branch_id", "discount_region_id", "discount_director_id",
+        if {"user_id", "co_leader_ids", "discount_level", "discount_by_salesperson", "discount_branch_id", "discount_region_id", "discount_director_id",
                 "company_id", "active"}.intersection(vals):
             self._refresh_discount_orders()
         return result

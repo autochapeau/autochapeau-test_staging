@@ -1,0 +1,45 @@
+<odoo>
+    <record id="team_leaders_form" model="ir.ui.view">
+        <field name="name">crm.team.additional.leaders.form</field>
+        <field name="model">crm.team</field>
+        <field name="inherit_id" ref="sales_team.crm_team_view_form"/>
+        <field name="priority">90</field>
+        <field name="arch" type="xml">
+            <field name="user_id" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </field>
+            <field name="user_id" position="after">
+                <field name="company_id" invisible="1"/>
+                <field name="team_leader_ids" widget="many2many_tags"
+                       options="{'no_create': True, 'no_open': True}"
+                       domain="[('share', '=', False)] + ([('company_ids', 'in', [company_id])] if company_id else [])"/>
+                <field name="additional_leader_ids" widget="many2many_tags" invisible="not additional_leader_ids"
+                       options="{'no_create': True, 'no_open': True}"
+                       domain="[('share', '=', False), ('id', '!=', user_id)] + ([('company_ids', 'in', [company_id])] if company_id else [])"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="team_leaders_tree" model="ir.ui.view">
+        <field name="name">crm.team.additional.leaders.tree</field>
+        <field name="model">crm.team</field>
+        <field name="inherit_id" ref="sales_team.crm_team_view_tree"/>
+        <field name="arch" type="xml">
+            <field name="user_id" position="after">
+                <field name="co_leader_ids" widget="many2many_tags" readonly="1" optional="show"/>
+                <field name="additional_leader_ids" widget="many2many_tags" readonly="1" optional="hide"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="team_leaders_search" model="ir.ui.view">
+        <field name="name">crm.team.additional.leaders.search</field>
+        <field name="model">crm.team</field>
+        <field name="inherit_id" ref="sales_team.crm_team_view_search"/>
+        <field name="arch" type="xml">
+            <field name="user_id" position="attributes">
+                <attribute name="filter_domain">['|', '|', ('user_id', 'ilike', self), ('co_leader_ids', 'ilike', self), ('additional_leader_ids', 'ilike', self)]</attribute>
+            </field>
+        </field>
+    </record>
+</odoo>

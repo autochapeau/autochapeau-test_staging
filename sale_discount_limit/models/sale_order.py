@@ -144,7 +144,8 @@ class SaleOrder(models.Model):
             users = self.env["res.users"].sudo()
             if (target.active and target.discount_level == role
                     and (not target.company_id or target.company_id == company)):
-                users = target.member_ids.filtered(
+                leaders = getattr(target, "team_leader_ids", target.user_id)
+                users = leaders.filtered(
                     lambda u: u.active and not u.share and u != seller and company in u.company_ids
                 )
             route.append((role, users))

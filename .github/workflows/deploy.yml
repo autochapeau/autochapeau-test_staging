@@ -118,6 +118,10 @@ jobs:
               -e VIDEO_VERIFY_DATABASE="$ODOO_DATABASE" "$ODOO_CONTAINER" python3 - \
               < "$PROJECT_PATH/.github/verification/installation_plan.py"
           )
+          # New addons may not be in the catalog until the first module update.
+          case ",$MODULES," in
+            *,sales_team_multi_leader,*) INSTALL_MODULES="${INSTALL_MODULES:+$INSTALL_MODULES,}sales_team_multi_leader" ;;
+          esac
           INSTALL_ARGS=()
           if [ -n "$INSTALL_MODULES" ]; then
             INSTALL_ARGS=(-i "$INSTALL_MODULES")

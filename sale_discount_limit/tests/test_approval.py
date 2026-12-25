@@ -8,6 +8,8 @@ class TestApproval(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # Isolate the fixture limits from existing rules on restored databases.
+        cls.env["sale.discount.limit"].search([("company_id", "in", [False, cls.env.company.id])]).active = False
         cls.extra = {}
         cls.people, cls.teams = {}, {}
         cls.partner = cls.env["res.partner"].create({"name": "Customer"})
@@ -25,7 +27,7 @@ class TestApproval(TransactionCase):
             user = new_test_user(cls.env, login="discount_" + role, groups="sales_team.group_sale_salesman_all_leads")
             cls.people[role] = user
             cls.teams[role] = cls.env["crm.team"].create({
-                "name": role, "discount_level": role, "member_ids": [Command.set(user.ids)],
+                "name": role, "discount_level": role, "user_id": user.id, "member_ids": [Command.set(user.ids)],
             })
         cls.teams["rep"].write({"discount_%s_id" % role: cls.teams[role].id
                                 for role in ("branch", "region", "director")})
@@ -123,7 +125,7 @@ class TestApproval(TransactionCase):
         confirmed.action_confirm()
         draft = self.quote(15)
         draft.with_user(self.people["branch"]).action_approve_discount()
-        self.teams["branch"].member_ids = [Command.clear()]
+        self.teams["branch"].user_id = False
         with self.assertRaises(UserError):
             draft.action_confirm()
         confirmed.invalidate_recordset()
@@ -150,10 +152,22 @@ class TestApproval(TransactionCase):
         order.with_user(self.people["branch"]).action_confirm()
         self.assertEqual(order.state, "sale")
 
+    def test_member_without_leadership_cannot_approve(self):
+        order = self.quote(10)
+        branch = self.teams["branch"]
+        leader = new_test_user(self.env, login="qa_leader_only", groups="sales_team.group_sale_salesman_all_leads")
+        branch.user_id = leader
+        self.assertEqual(order._discount_flow()["candidates"], leader)
+        with self.assertRaises(UserError):
+            order.with_user(self.people["branch"]).action_approve_discount()
+        branch.user_id = False
+        self.assertEqual(order._discount_flow()["state"], "blocked")
+        self.assertFalse(order._discount_flow()["candidates"])
+
     def test_activity_reassignment(self):
         order = self.quote(15)
         replacement = new_test_user(self.env, login="new_manager", groups="sales_team.group_sale_salesman_all_leads")
-        self.teams["branch"].member_ids = [Command.set(replacement.ids)]
+        self.teams["branch"].user_id = replacement
         self.assertEqual(order.sudo().activity_ids.user_id, replacement)
         with self.assertRaises(UserError):
             order.with_user(self.people["branch"]).action_approve_discount()

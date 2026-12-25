@@ -1,0 +1,43 @@
+# Translation of Odoo Server.
+msgid ""
+msgstr ""
+"Project-Id-Version: Odoo Server 17.0\n"
+"Language: ar\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#. module: sales_team_multi_leader
+#: model:ir.model.fields,field_description:sales_team_multi_leader.field_crm_team__additional_leader_ids
+msgid "Additional Team Leaders"
+msgstr "قادة الفريق الإضافيون"
+
+#. module: sales_team_multi_leader
+#: model:ir.model.fields,help:sales_team_multi_leader.field_crm_team__additional_leader_ids
+msgid "Additional leaders are recorded for this team. This does not grant approval rights or change team membership."
+msgstr "تسجيل قادة إضافيين للفريق لا يمنح صلاحيات اعتماد ولا يغيّر عضوية الفريق."
+
+#. module: sales_team_multi_leader
+#. odoo-python
+#: code:addons/sales_team_multi_leader/crm_team.py:0
+msgid "The team leader is already assigned to this team."
+msgstr "قائد الفريق مسجل بالفعل ضمن هذا الفريق."
+
+#. module: sales_team_multi_leader
+#. odoo-python
+#: code:addons/sales_team_multi_leader/crm_team.py:0
+msgid "Only internal users can be team leaders."
+msgstr "يمكن اختيار قادة الفريق من المستخدمين الداخليين فقط."
+
+#. module: sales_team_multi_leader
+#: model:ir.model.fields,field_description:sales_team_multi_leader.field_crm_team__team_leader_ids
+msgid "Team Leaders"
+msgstr "مديرو الفريق"
+
+#. module: sales_team_multi_leader
+#: model:ir.model.fields,field_description:sales_team_multi_leader.field_crm_team__co_leader_ids
+msgid "Co-leaders"
+msgstr "المديرون المشاركون"
+
+#. module: sales_team_multi_leader
+#: model:ir.model.fields,help:sales_team_multi_leader.field_crm_team__team_leader_ids
+msgid "Only the selected leaders can approve this team's discount stage. One approval is enough."
+msgstr "تقتصر موافقة الخصم في هذه المرحلة على مديري الفريق المحددين. تكفي موافقة مدير واحد."
