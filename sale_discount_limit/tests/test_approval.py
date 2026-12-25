@@ -96,7 +96,7 @@ class TestApproval(TransactionCase):
         self.teams["rep"].discount_branch_id = False
         with self.assertRaises(UserError):
             order.action_confirm()
-        self.assertEqual(order._discount_flow()["state"], "blocked")
+        self.assertEqual(order._discount_flow()["step"], "region")
 
     def test_manager_limit(self):
         self.assertEqual(self.people["branch"]._get_max_sale_discount_percent(), 15)
@@ -161,8 +161,49 @@ class TestApproval(TransactionCase):
         with self.assertRaises(UserError):
             order.with_user(self.people["branch"]).action_approve_discount()
         branch.user_id = False
-        self.assertEqual(order._discount_flow()["state"], "blocked")
+        self.assertEqual(order._discount_flow()["candidates"], self.people["region"])
+        self.assertEqual(order.sudo().activity_ids.user_id, self.people["region"])
+
+    def test_empty_levels_escalate_and_preserve_history(self):
+        self.teams["branch"].user_id = False
+        self.teams["region"].user_id = self.people["rep"]
+        order = self.quote(12)
+        self.assertEqual(order.discount_step, "director")
+        self.assertEqual(order.sudo().activity_ids.user_id, self.people["director"])
+        self.assertEqual(str(order.discount_history).count("Skipped"), 2)
+        with self.assertRaises(UserError):
+            order.action_approve_discount()
+        order.with_user(self.people["director"]).action_approve_discount()
+        self.assertEqual(order.discount_decisions[0]["skipped"], ["branch", "region"])
+        order.action_confirm()
+        self.teams["region"].user_id = self.people["region"]
+        order.invalidate_recordset()
+        self.assertEqual(str(order.discount_history).count("Skipped"), 2)
+        self.assertEqual(order.discount_approval_state, "approved")
+
+    def test_middle_level_empty_and_rejection(self):
+        order = self.quote(18)
+        order.with_user(self.people["branch"]).action_approve_discount()
+        self.teams["region"].user_id = False
+        self.assertEqual(order._discount_flow()["step"], "director")
+        order.with_user(self.people["director"])._decide_discount("Denied")
+        self.assertEqual(order.discount_approval_state, "rejected")
+        with self.assertRaises(UserError):
+            order.action_confirm()
+
+    def test_no_higher_approver_blocks(self):
+        self.teams["director"].user_id = False
+        order = self.quote(25)
+        self.assertEqual(order.discount_approval_state, "blocked")
         self.assertFalse(order._discount_flow()["candidates"])
+        with self.assertRaises(UserError):
+            order.action_confirm()
+        self.teams["branch"].user_id = False
+        self.teams["region"].user_id = False
+        order = self.quote(10)
+        self.assertEqual(order.discount_approval_state, "blocked")
+        with self.assertRaises(UserError):
+            order.action_confirm()
 
     def test_activity_reassignment(self):
         order = self.quote(15)

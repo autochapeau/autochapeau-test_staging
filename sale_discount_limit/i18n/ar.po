@@ -1,0 +1,24 @@
+# Translation of Odoo Server.
+msgid ""
+msgstr ""
+"Project-Id-Version: Odoo Server 17.0\n"
+"Language: ar\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#. module: sale_discount_limit
+#. odoo-python
+#: code:addons/sale_discount_limit/models/sale_order.py:0
+msgid "Skipped: no eligible manager"
+msgstr "تم تخطي المستوى لعدم وجود مدير مؤهل"
+
+#. module: sale_discount_limit
+#. odoo-python
+#: code:addons/sale_discount_limit/models/sale_order.py:0
+msgid "Blocked: no eligible manager"
+msgstr "متوقف لعدم وجود مدير مؤهل"
+
+#. module: sale_discount_limit
+#. odoo-python
+#: code:addons/sale_discount_limit/models/sale_order.py:0
+msgid "No eligible manager at this or any higher approval level."
+msgstr "لا يوجد مدير مؤهل في هذا المستوى أو في أي مستوى اعتماد أعلى."

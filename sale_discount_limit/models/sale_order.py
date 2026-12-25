@@ -149,9 +149,11 @@ class SaleOrder(models.Model):
                     lambda u: u.active and not u.share and u != seller and company in u.company_ids
                 )
             route.append((role, users))
-            if not exceeds(percent, levels[role]):
+            if users and not exceeds(percent, levels[role]):
                 return route, False, True
             previous = levels[role]
+        if route and not route[-1][1]:
+            return route, _("No eligible manager at this or any higher approval level."), True
         return route, _("Discount exceeds the configured approval limits."), True
 
     def _discount_flow(self):
@@ -161,13 +163,29 @@ class SaleOrder(models.Model):
         if self.state == "sale" and not self.discount_approved:
             route, error, managed = [], False, False
         elif self.state == "sale" and self.discount_approved and decisions:
-            route = [(d["role"], self.env["res.users"].sudo().browse(d["users"])) for d in decisions]
+            route = []
+            for decision in decisions:
+                route.extend((role, self.env["res.users"]) for role in decision.get("skipped", []))
+                route.append((decision["role"], self.env["res.users"].sudo().browse(decision["users"])))
             percent, error, managed = self.discount_approved_percent, False, True
         else:
             route, error, managed = self._discount_route(percent)
         labels = dict(LEVELS, legacy=_("Discount Approver"))
         if route and not managed and self.discount_approved and not decisions and not exceeds(percent, self.discount_approved_percent):
             decisions = [dict(role="legacy", uid=self.discount_approved_by_id.id, date="", reason="")]
+        # Empty stages are displayed for audit, never counted as approvals.
+        history = route
+        skipped = {}
+        if managed:
+            route = []
+            pending = []
+            for role, users in history:
+                if not users:
+                    pending.append(role)
+                    continue
+                skipped[role] = pending
+                pending = []
+                route.append((role, users))
         approved = 0
         rejected = False
         for (role, users), decision in zip(route, decisions):
@@ -184,6 +202,8 @@ class SaleOrder(models.Model):
                 error = _("No eligible approver for %s. Check the sales team configuration.", labels[role])
                 break
         step, candidates = route[approved] if approved < len(route) else (False, self.env["res.users"])
+        if error:
+            step, candidates = False, self.env["res.users"]
         if rejected:
             state, status = "rejected", _("Rejected: %s", rejected)
         elif error:
@@ -198,16 +218,21 @@ class SaleOrder(models.Model):
             state, status = "approved", _("Approved. The salesperson can confirm the quotation.")
         else:
             state, status = "not_required", _("No approval required.")
-        return dict(percent=percent, route=route, decisions=decisions, labels=labels,
+        return dict(percent=percent, route=route, history=history, skipped=skipped, decisions=decisions, labels=labels,
                     managed=managed, state=state, status=status, step=step, candidates=candidates)
 
     def _discount_table(self, flow):
         rows = []
-        for index, (role, users) in enumerate(flow["route"]):
-            decision = flow["decisions"][index] if index < len(flow["decisions"]) else {}
+        decisions = {item["role"]: item for item in flow["decisions"]}
+        for role, users in flow["history"]:
+            decision = decisions.get(role, {})
             status = _("Waiting") if flow["step"] == role else _("Pending")
             if decision:
                 status = _("Rejected") if decision["reason"] else _("Approved")
+            elif not users and flow["managed"]:
+                status = (_("Skipped: no eligible manager") if any(
+                    role in stages for stages in flow["skipped"].values()
+                ) else _("Blocked: no eligible manager"))
             rows.append(Markup("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>") % (
                 flow["labels"][role], ", ".join(users.mapped("name")), status,
                 self.env["res.users"].sudo().browse(decision["uid"]).name if decision else "",
@@ -306,6 +331,7 @@ class SaleOrder(models.Model):
             raise UserError(_("You cannot decide this approval step. %s", flow["status"]))
         decisions = flow["decisions"] + [dict(role=flow["step"], uid=self.env.uid,
                                               users=flow["candidates"].ids,
+                                              skipped=flow["skipped"].get(flow["step"], []),
                                               date=fields.Datetime.to_string(fields.Datetime.now()), reason=reason)]
         final = not reason and len(decisions) == len(flow["route"])
         self.with_context(discount_approval_token=_APPROVAL_TOKEN).write(dict(discount_decisions=decisions, discount_approved=final,
