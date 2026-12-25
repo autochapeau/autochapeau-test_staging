@@ -32,9 +32,9 @@ jobs:
           test -n "$cid"
           git rev-parse HEAD
           initial="$cid"
-          for step in {1..145}; do
+          for step in {1..190}; do
             cid=$(sudo -n docker ps --filter 'label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo' --format '{{.ID}}' | head -1)
-            if [ -n "$cid" ] && [ "$cid" != "$initial" ] && [ "$(git rev-parse HEAD)" = "f260ef8587b797705fd23313d44d1146dd0d3dd5" ]; then
+            if [ -n "$cid" ] && [ "$cid" != "$initial" ] && [ "$(git rev-parse HEAD)" = "d0014679f9827e752403859a4de6d6b9784e0818" ]; then
               if sudo -n docker exec "$cid" python3 -c 'import urllib.request;assert b"name=\x22login\x22" in urllib.request.urlopen("http://127.0.0.1:8069/web/login?db=autochapeau_prod_test",timeout=5).read()' 2>/dev/null; then break; fi
             fi
             sleep 5
@@ -51,7 +51,7 @@ jobs:
           c=conn.cursor()
           import time
           for _ in range(120):
-           c.execute("select count(*) from ir_module_module where state='installed' and ((name='sales_team_multi_leader' and latest_version='17.0.1.1.0') or (name='sale_discount_limit' and latest_version='17.0.2.3.0'))")
+           c.execute("select count(*) from ir_module_module where state='installed' and ((name='sales_team_multi_leader' and latest_version='17.0.1.1.1') or (name='sale_discount_limit' and latest_version='17.0.2.3.0'))")
            if c.fetchone()[0]==2: break
            time.sleep(6)
           else: raise RuntimeError("Upgrade pending")
@@ -66,7 +66,7 @@ jobs:
            print('CHECK',c.fetchall())
           PY
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
-          test "$(git rev-parse HEAD)" = "f260ef8587b797705fd23313d44d1146dd0d3dd5"
+          test "$(git rev-parse HEAD)" = "d0014679f9827e752403859a4de6d6b9784e0818"
           sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
           from lxml import etree
           from unittest.mock import patch
@@ -74,7 +74,7 @@ jobs:
           from odoo.exceptions import ValidationError
           from base64 import b64decode
           assert env.cr.dbname=='autochapeau_prod_test'
-          for addon,version in [('sales_team_multi_leader','17.0.1.1.0'),('sale_discount_limit','17.0.2.3.0'),('sa_edi_seller_name','17.0.1.0.0'),('partner_mangment_ext','17.0.1.1.13'),('sales_region_commission','17.0.11.2.0')]:
+          for addon,version in [('sales_team_multi_leader','17.0.1.1.1'),('sale_discount_limit','17.0.2.3.0'),('sa_edi_seller_name','17.0.1.0.0'),('partner_mangment_ext','17.0.1.1.13'),('sales_region_commission','17.0.11.2.1')]:
               mod=env['ir.module.module'].search([('name','=',addon)])
               print('QA module',addon,mod.state,mod.latest_version)
               assert mod.state=='installed' and mod.latest_version==version
@@ -315,6 +315,39 @@ jobs:
           env.cr.rollback()
           assert not o.exists() and not region.exists() and not empty.exists()
           print("QA escalation PASS ROLLED BACK")
+
+          from lxml import etree
+          from odoo import Command
+          from odoo.tests import Form
+          assert env.cr.dbname=='autochapeau_prod_test'
+          T=env['crm.team'].with_user(2)
+          t=T.search([('discount_level','=','director')],limit=1)
+          old=t.user_id
+          members=t.member_ids
+          users=T.env['res.users'].search([('share','=',False),('company_ids','in',t.company_id.ids or env.company.ids),('id','not in',t.team_leader_ids.ids+[1,2])],limit=2)
+          initial=t.team_leader_ids
+          assert len(initial)==1 and len(users)==2
+          for view in ['sales_team.crm_team_view_form','sales_region_commission.team_form','sales_team.crm_team_view_tree']:
+           typ='tree' if view.endswith('tree') else 'form'
+           arch=etree.fromstring(T.get_view(env.ref(view).id,typ)['arch'])
+           node,=arch.xpath("//field[@name='team_leader_ids']")
+           assert node.get('widget')=='many2many_tags' and not node.get('readonly')
+           if typ=='tree':
+            assert arch.xpath("//field[@name='user_id']")[0].get("column_invisible")=="True"
+            t.web_save({'team_leader_ids': [Command.link(u.id) for u in users]},specification={'team_leader_ids':{'fields':{'display_name':{}}}})
+           else:
+            with Form(t,view=view) as f:
+             for u in users: f.team_leader_ids.add(u)
+           env.flush_all()
+           env.invalidate_all()
+           assert set(t.team_leader_ids.ids)==set((initial|users).ids) and t.user_id==old and t.member_ids==members
+           if typ=='form':
+            reopened=Form(t,view=view)
+            assert len(reopened.team_leader_ids)==3
+           print('QA PASS',view,'saved 3, original owner and members preserved')
+           env.cr.rollback()
+           assert t.team_leader_ids==initial
+          print("QA PASS ROLLBACK")
 
           PY
 
