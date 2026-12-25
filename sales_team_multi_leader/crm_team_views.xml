@@ -25,8 +25,14 @@
         <field name="model">crm.team</field>
         <field name="inherit_id" ref="sales_team.crm_team_view_tree"/>
         <field name="arch" type="xml">
+            <field name="user_id" position="attributes">
+                <attribute name="column_invisible">True</attribute>
+            </field>
             <field name="user_id" position="after">
-                <field name="co_leader_ids" widget="many2many_tags" readonly="1" optional="show"/>
+                <field name="company_id" column_invisible="True"/>
+                <field name="team_leader_ids" widget="many2many_tags"
+                       options="{'no_create': True, 'no_open': True}"
+                       domain="[('share', '=', False)] + ([('company_ids', 'in', [company_id])] if company_id else [])"/>
                 <field name="additional_leader_ids" widget="many2many_tags" readonly="1" optional="hide"/>
             </field>
         </field>
