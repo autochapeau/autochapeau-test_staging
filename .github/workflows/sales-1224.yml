@@ -31,6 +31,16 @@ jobs:
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
           test -n "$cid"
           git rev-parse HEAD
+          initial="$cid"
+          for step in {1..145}; do
+            cid=$(sudo -n docker ps --filter 'label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo' --format '{{.ID}}' | head -1)
+            if [ -n "$cid" ] && [ "$cid" != "$initial" ] && [ "$(git rev-parse HEAD)" = "f260ef8587b797705fd23313d44d1146dd0d3dd5" ]; then
+              if sudo -n docker exec "$cid" python3 -c 'import urllib.request;assert b"name=\x22login\x22" in urllib.request.urlopen("http://127.0.0.1:8069/web/login?db=autochapeau_prod_test",timeout=5).read()' 2>/dev/null; then break; fi
+            fi
+            sleep 5
+          done
+          test "$cid" != "$initial"
+          git rev-parse HEAD
           sudo -n docker exec -i "$cid" python3 - <<'PY'
           from odoo.tools import config
           import psycopg2
@@ -40,8 +50,8 @@ jobs:
           conn.set_session(readonly=True,autocommit=True)
           c=conn.cursor()
           import time
-          for _ in range(70):
-           c.execute("select count(*) from ir_module_module where state='installed' and ((name='sales_team_multi_leader' and latest_version='17.0.1.1.0') or (name='sale_discount_limit' and latest_version='17.0.2.2.0'))")
+          for _ in range(120):
+           c.execute("select count(*) from ir_module_module where state='installed' and ((name='sales_team_multi_leader' and latest_version='17.0.1.1.0') or (name='sale_discount_limit' and latest_version='17.0.2.3.0'))")
            if c.fetchone()[0]==2: break
            time.sleep(6)
           else: raise RuntimeError("Upgrade pending")
@@ -56,7 +66,7 @@ jobs:
            print('CHECK',c.fetchall())
           PY
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
-          test "$(git rev-parse HEAD)" = "97ab05cbb9d6df3736bb2f2cd0fd04d3e2ea907f"
+          test "$(git rev-parse HEAD)" = "f260ef8587b797705fd23313d44d1146dd0d3dd5"
           sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
           from lxml import etree
           from unittest.mock import patch
@@ -64,7 +74,7 @@ jobs:
           from odoo.exceptions import ValidationError
           from base64 import b64decode
           assert env.cr.dbname=='autochapeau_prod_test'
-          for addon,version in [('sales_team_multi_leader','17.0.1.1.0'),('sale_discount_limit','17.0.2.2.0'),('sa_edi_seller_name','17.0.1.0.0'),('partner_mangment_ext','17.0.1.1.13'),('sales_region_commission','17.0.11.2.0')]:
+          for addon,version in [('sales_team_multi_leader','17.0.1.1.0'),('sale_discount_limit','17.0.2.3.0'),('sa_edi_seller_name','17.0.1.0.0'),('partner_mangment_ext','17.0.1.1.13'),('sales_region_commission','17.0.11.2.0')]:
               mod=env['ir.module.module'].search([('name','=',addon)])
               print('QA module',addon,mod.state,mod.latest_version)
               assert mod.state=='installed' and mod.latest_version==version
@@ -236,6 +246,75 @@ jobs:
           env.cr.rollback()
           assert not o.exists() and not region.exists()
           print('QA leader routing and history PASS ROLLED BACK')
+
+          Team=env['crm.team'].with_context(mail_notify_force_send=False)
+          rep=Team.browse(15)
+          branch=Team.browse(209)
+          director=Team.search([('discount_level','=','director')],limit=1)
+          members=director.member_ids
+          existing=director.user_id
+          admins=env.ref('sales_team.group_sale_manager').users.filtered(lambda u:u.active and not u.share and u.id not in members.ids+[142,132,1,existing.id] and env.company in u.company_ids)
+          a,b=admins[:2]
+          director.write(dict(team_leader_ids=[Command.set([existing.id,b.id])]))
+          region=Team.create(dict(name='QA empty regional stage',discount_level='region',user_id=False))
+          branch.write(dict(discount_region_id=region.id,discount_director_id=director.id))
+          empty=Team.create(dict(name='QA empty branch stage',discount_level='branch',user_id=False))
+          rep.write(dict(discount_branch_id=empty.id,discount_region_id=region.id,discount_director_id=director.id,discount_by_salesperson=False))
+          def quote(pct,seller=142,team=209):
+              o=env['sale.order'].browse(1955).copy(dict(user_id=seller,team_id=team))
+              o.order_line.filtered(lambda l:l.product_id.id!=4778).unlink()
+              o.order_line.write(dict(discount_type='percent',discount=pct))
+              return o
+          def verify_step(o,stage,expected,skips):
+              f=o._discount_flow()
+              print("QA step",f["state"],f["step"],f["skipped"])
+              assert f['state']=='to_approve' and f['step']==stage
+              assert set(f['candidates'].ids)==set(expected)
+              assert set(o.activity_ids.filtered(lambda x:x.activity_type_id==env.ref('sale_discount_limit.activity_discount_approval')).user_id.ids)==set(expected)
+              assert str(o.with_context(lang='en_US').discount_history).count('Skipped')==skips
+              assert str(o.with_context(lang='ar_001').discount_history).count('تم تخطي المستوى')==skips
+          def denied(fn):
+              try:
+                  with env.cr.savepoint():
+                      fn()
+                      raise AssertionError('unexpected permission')
+              except (AccessError,UserError): pass
+          for pct in [18,25]:
+              o=quote(pct)
+              verify_step(o,'director',[existing.id,b.id],1)
+              denied(o.with_user(142).action_confirm)
+              for u in members-director.team_leader_ids:
+                  denied(o.with_user(u).action_approve_discount)
+              o.with_user(b).action_approve_discount()
+              assert o.discount_approved and o.discount_decisions[0]['skipped']==['region']
+              o.with_user(142).action_confirm()
+              assert o.state=='sale'
+              print("QA branch to director PASS",pct)
+          q=quote(12,132,15)
+          verify_step(q,'director',[existing.id,b.id],2)
+          q.with_user(b)._decide_discount('QA refusal')
+          assert q._discount_flow()['state']=='rejected'
+          denied(q.with_user(132).action_confirm)
+          print("QA two skipped levels and rejection PASS")
+          region.user_id=a
+          o.invalidate_recordset()
+          assert 'Skipped' in str(o.with_context(lang='en_US').discount_history)
+          r=quote(12,132,15)
+          verify_step(r,'region',[a.id],1)
+          r.with_user(a).action_approve_discount()
+          assert r.discount_approved
+          print("QA branch skipped to region, confirmed history stable PASS")
+          director.write(dict(team_leader_ids=[Command.clear()]))
+          blocked=quote(25)
+          assert blocked._discount_flow()['state']=='blocked' and not blocked._discount_flow()['candidates']
+          denied(blocked.with_user(142).action_confirm)
+          region.user_id=False
+          assert quote(18)._discount_flow()['state']=='blocked'
+          assert quote(15)._discount_flow()['state']=='not_required'
+          print("QA no higher manager blocks, within-limit remains allowed PASS")
+          env.cr.rollback()
+          assert not o.exists() and not region.exists() and not empty.exists()
+          print("QA escalation PASS ROLLED BACK")
 
           PY
 
