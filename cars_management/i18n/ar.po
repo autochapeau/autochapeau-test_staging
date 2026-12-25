@@ -431,6 +431,7 @@ msgstr "نوع الفئة"
 #. module: cars_management
 #: model:ir.model.fields,field_description:cars_management.field_car_checkin__vehicle_vin_sn
 #: model:ir.model.fields,field_description:cars_management.field_car_checkout__vehicle_vin_sn
+#: model_terms:ir.ui.view,arch_db:cars_management.fleet_vehicle_view_search_inherit
 msgid "Chassis Number"
 msgstr "رقم الشاسيه"
 

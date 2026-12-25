@@ -237,9 +237,10 @@
         <field name="inherit_id" ref="fleet.fleet_vehicle_view_search"/>
         <field name="arch" type="xml">
             <field name="name" position="attributes">
-                <attribute name="filter_domain">['|', '|', ('name', 'ilike', self), ('license_plate', 'ilike', self), ('partner_phone_search', 'ilike', self)]</attribute>
+                <attribute name="filter_domain">['|', '|', '|', ('name', 'ilike', self), ('license_plate', 'ilike', self), ('vin_sn', 'ilike', self), ('partner_phone_search', 'ilike', self)]</attribute>
             </field>
             <field name="name" position="after">
+                <field name="vin_sn" string="Chassis Number" operator="ilike"/>
                 <field
                     name="partner_phone_search"
                     string="Phone / Mobile"
