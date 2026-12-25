@@ -49,5 +49,187 @@ jobs:
            c.execute(sql)
            print('CHECK',c.fetchall())
           PY
+          test "$(git rev-parse HEAD)" = "97ab05cbb9d6df3736bb2f2cd0fd04d3e2ea907f"
+          sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
+          from lxml import etree
+          from unittest.mock import patch
+          from odoo import fields,Command
+          from odoo.exceptions import ValidationError
+          from base64 import b64decode
+          assert env.cr.dbname=='autochapeau_prod_test'
+          for addon,version in [('sales_team_multi_leader','17.0.1.1.0'),('sale_discount_limit','17.0.2.2.0'),('sa_edi_seller_name','17.0.1.0.0'),('partner_mangment_ext','17.0.1.1.13'),('sales_region_commission','17.0.11.2.0')]:
+              mod=env['ir.module.module'].search([('name','=',addon)])
+              print('QA module',addon,mod.state,mod.latest_version)
+              assert mod.state=='installed' and mod.latest_version==version
+          def arabic(uid):
+              return env(user=uid,context=dict(lang='ar_001',allowed_company_ids=[1],tz='Asia/Riyadh',mail_notify_force_send=False))
+          E=arabic(280)
+          assert E.user.active and E.user.lang=='ar_001' and not E.su
+          f=E.ref('l10n_sa_edi.edi_sa_zatca')
+          def verify(xml,qr):
+              root=etree.fromstring(xml)
+              seller=root.xpath('//*[local-name()="AccountingSupplierParty"]//*[local-name()="PartyLegalEntity"]/*[local-name()="RegistrationName"]/text()')[0]
+              data=b64decode(qr)
+              assert data[0]==1 and data[2:2+data[1]].decode()==seller
+              return root
+          for lang in ['ar_001','en_US']:
+              move=E['account.move'].with_context(lang=lang).browse(118108)
+              move.invalidate_recordset(['l10n_sa_qr_code_str'])
+              verify(f.with_context(lang=lang)._l10n_sa_generate_zatca_template(move),move.l10n_sa_qr_code_str)
+              print('QA seller match',lang)
+          src=env['sale.order'].browse(1955)
+          so=src.copy(dict(user_id=142,team_id=209))
+          so.order_line.filtered(lambda l:l.product_id.id!=4778).unlink()
+          line=so.order_line
+          print('QA price',line.price_unit,line.price_total)
+          assert line.price_unit==2800
+          for model in ('sale.order.line','account.move.line'):
+              assert E[model].fields_get(['discount_amount'])['discount_amount']['digits'][1]==3
+          for amount,expected in [(191.300,3000.01),(191.304,3000.00)]:
+              line.write(dict(discount_type='amount',discount_amount=amount))
+              env.flush_all()
+              line.invalidate_recordset()
+              so.invalidate_recordset()
+              print('QA amount',line.price_unit,line.discount_amount,line.discount,so.amount_total,so.discount_status)
+              assert line.price_unit==2800 and line.discount_amount==amount and so.amount_total==expected
+          for invalid in [-0.001,2800.001]:
+              try:
+                  with env.cr.savepoint():
+                      line.write({'discount_amount':invalid})
+                      raise AssertionError('invalid discount accepted')
+              except ValidationError: pass
+          print('QA invalid amounts rejected')
+          S=arabic(132)
+          q=src.copy(dict(user_id=132,team_id=15))
+          q.order_line.filtered(lambda l:l.product_id.id!=4778).unlink()
+          q.order_line.write(dict(discount_type='amount',discount_amount=191.304))
+          q=q.with_env(S)
+          arch=etree.fromstring(q.get_view(view_id=env.ref('sale.view_order_form').id,view_type='form')['arch'])
+          assert arch.xpath('//field[@name="order_line"]/tree/field[@name="price_unit"]/@readonly')==['1']
+          for name in ('service_commission_preview','monthly_commission_total'):
+              assert arch.xpath('//field[@name=$n]',n=name)
+              print('QA field',q.fields_get([name])[name]['string'])
+          print('QA preview',q.service_commission_preview)
+          assert 'Platinum' in q.service_commission_preview and '39.13' in q.service_commission_preview
+          today=fields.Date.context_today(q)
+          ledger=env['sales.commission.entry']
+          own=ledger.search([('user_id','=',132),('company_id','=',1),('date','>=',today.replace(day=1)),('date','<=',today),('status','=','earned')])
+          expected=sum(e.amount for e in own if e.entry_kind in ('fixed','manager') or e.entry_kind=='sale' and e.move_id.state=='posted')
+          assert q.company_id.currency_id.compare_amounts(q.monthly_commission_total,expected)==0
+          assert q.get_commission_save_summary(1,[],q.id,q.order_line.ids)
+          assert not q.with_user(151).service_commission_preview and not q.with_user(151).monthly_commission_total
+          print('QA monthly ledger matches; own-only access verified')
+          from datetime import timedelta
+          from odoo.tests import Form
+          initial=q.monthly_commission_total
+          assert q.company_id.currency_id.compare_amounts(initial,expected)==0
+          for who,day,status,value in [(132,today,'earned',13.37),(151,today,'earned',8.75),(132,today,'review',92),(132,today.replace(day=1)-timedelta(days=1),'earned',31)]:
+              ledger.create(dict(entry_kind='manager',user_id=who,team_id=15,company_id=1,date=day,status=status,amount=value))
+          q.invalidate_recordset(['monthly_commission_total','service_commission_preview'])
+          assert q.company_id.currency_id.compare_amounts(q.monthly_commission_total,initial+13.37)==0
+          assert '39.13' in q.service_commission_preview
+          print('QA month and salesperson isolation, earnings only, preview independent')
+          test_product=env['product.product'].create(dict(name='QA category change',detailed_type='service',commission_category_id=1,taxes_id=[Command.clear()]))
+          preview=S['sale.order'].new(dict(user_id=132,team_id=15,company_id=1,currency_id=q.currency_id.id,order_line=[Command.create(dict(product_id=test_product.id,price_unit=1000,product_uom_qty=1,tax_id=[Command.clear()]))]))
+          print('QA other category',preview.service_commission_preview)
+          assert 'Golden' in preview.service_commission_preview and '10.00' in preview.service_commission_preview
+          with Form(q) as form:
+              with form.order_line.edit(0) as edit:
+                  assert edit.discount_amount==191.304
+                  edit.discount_amount=191.300
+              assert form.tax_totals['amount_total']==3000.01
+              with form.order_line.edit(0) as edit:
+                  edit.discount_amount=191.304
+              assert form.tax_totals['amount_total']==3000
+          print('QA Arabic quotation form editable with exact total')
+
+          so.with_user(142).action_confirm()
+          assert so.state=='sale' and so.amount_total==3000
+          inv=so._create_invoices().with_env(E)
+          assert inv.state=='draft' and inv.amount_total==3000 and inv.invoice_line_ids.discount_amount==191.304
+          view=etree.fromstring(inv.get_view(env.ref('account.view_move_form').id,'form')['arch'])
+          assert view.xpath('//button[@name="action_post"]')
+          print('QA invoice buttons',view.xpath('//button[@name="action_post"]/@string'))
+          inv.action_post()
+          env.flush_all()
+          print('QA post',inv.env.lang,inv.write_uid.id,inv.state,inv.amount_total,inv.amount_tax,inv.amount_residual)
+          assert inv.state=='posted' and inv.write_uid==E.user and inv.amount_total==inv.amount_residual==3000
+          assert inv.currency_id.is_zero(sum(inv.line_ids.mapped('balance')))
+          class StopTransport(Exception): pass
+          def intercept(self,invoice,signed_xml,credentials):
+              qr=etree.fromstring(signed_xml).xpath('//*[local-name()="ID"][text()="QR"]/following-sibling::*/*')[0].text
+              root=verify(signed_xml,qr)
+              assert invoice.env.uid==280 and not invoice.env.su and invoice.env.lang=='ar_001'
+              for name,value in [('PayableAmount',3000),('LineExtensionAmount',2608.70),('TaxAmount',391.30),('PriceAmount',2800)]:
+                  actual=root.xpath('//*[local-name()=$n]/text()',n=name)[0]
+                  print('QA signed XML',name,actual)
+                  assert float(actual)==value
+              raise StopTransport()
+          with patch.object(type(f),'_l10n_sa_submit_einvoice',intercept):
+              try:
+                  inv.button_process_edi_web_services()
+                  print('QA edi state',inv.edi_document_ids.mapped('state'),str(inv.edi_error_message)[:115])
+                  raise AssertionError('transport not reached')
+              except StopTransport:
+                  print('QA QR aligned, external transport stopped')
+          ids=so.id,q.id,inv.id
+          env.cr.rollback()
+          assert not env['sale.order'].browse(ids[:2]).exists() and not env['account.move'].browse(ids[2]).exists()
+          print('QA ALL PASS ROLLED BACK')
+          from odoo.exceptions import AccessError,UserError
+          from lxml import html
+          Team=env['crm.team'].with_context(mail_notify_force_send=False)
+          branch=Team.browse(209)
+          director=Team.search([('discount_level','=','director')],limit=1)
+          members=director.member_ids
+          assert members
+          existing=director.user_id
+          assert existing and director.team_leader_ids==existing
+          admins=env.ref('sales_team.group_sale_manager').users.filtered(lambda u:u.active and not u.share and u.id not in members.ids+[142,1,existing.id] and env.company in u.company_ids)
+          print("QA manager pool",len(admins))
+          assert len(admins)>=2
+          a,b=admins[:2]
+          region=Team.create(dict(name='QA regional approval',discount_level='region',user_id=a.id))
+          assert not region.member_ids
+          branch.write(dict(discount_region_id=region.id,discount_director_id=director.id))
+          o=env['sale.order'].browse(1955).copy(dict(user_id=142,team_id=209))
+          o.order_line.filtered(lambda l:l.product_id.id!=4778).unlink()
+          o.order_line.write(dict(discount_type='percent',discount=25))
+          def check(stage,ids):
+              flow=o._discount_flow()
+              print('QA check',stage,flow['state'],flow['step'])
+              assert flow['state']=='to_approve' and flow['step']==stage
+              assert set(flow['candidates'].ids)==set(ids)
+              assert set(o.activity_ids.filtered(lambda x:x.activity_type_id==env.ref('sale_discount_limit.activity_discount_approval')).user_id.ids)==set(ids)
+              rows=html.fromstring(str(o.discount_history)).xpath('//tbody/tr')
+              assert len(rows)==2
+              for row,(_,leaders) in zip(rows,flow['route']):
+                  assert row.xpath('td')[1].text_content()==', '.join(leaders.mapped('name'))
+          check('region',[a.id])
+          o.with_user(a).action_approve_discount()
+          check('director',[existing.id])
+          director.write(dict(team_leader_ids=[Command.set([existing.id,b.id])]))
+          assert director.user_id==existing and director.member_ids==members
+          check('director',[existing.id,b.id])
+          for uid in [142]+(members-existing).ids:
+              try:
+                  with env.cr.savepoint():
+                      o.with_user(uid).action_approve_discount()
+                      raise AssertionError('unexpected approval')
+              except (AccessError,UserError): pass
+          print('QA members and seller denied')
+          o.with_user(b).action_approve_discount()
+          assert o._discount_flow()['state']=='approved'
+          assert [d['uid'] for d in o.discount_decisions]==[a.id,b.id]
+          o.with_user(142).action_confirm()
+          assert o.state=='sale'
+          snapshot=o.discount_decisions
+          director.write(dict(team_leader_ids=[Command.set([existing.id])]))
+          assert o.discount_decisions==snapshot and set(o._discount_flow()['route'][1][1].ids)=={existing.id,b.id}
+          env.cr.rollback()
+          assert not o.exists() and not region.exists()
+          print('QA leader routing and history PASS ROLLED BACK')
+
+          PY
 
           REMOTE
