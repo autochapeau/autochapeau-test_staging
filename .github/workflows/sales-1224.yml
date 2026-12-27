@@ -31,21 +31,68 @@ jobs:
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
           test -n "$cid"
           git rev-parse HEAD
-          sudo -n docker exec -i "$cid" python3 - <<'PY'
-          from odoo.tools import config
-          import psycopg2
-          config.parse_config([])
-          db='autochapeau_prod_test'
-          conn=psycopg2.connect(dbname=db,**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
-          conn.set_session(readonly=True)
-          c=conn.cursor()
-          for sql in [
-          "select l10n_sa_api_mode,count(*) from res_company group by 1",
-          "select max(invoice_date),count(*) filter(where name like 'INV/2026/%' and right(name,5)::integer=10966) from account_move where move_type='out_invoice' and state='posted' and name ~ '^INV/2026/[0-9]+$'",
-          "select count(*) from account_move m join account_move_line l on m.id=l.move_id where m.move_type='out_invoice' and m.amount_total=5000 and l.price_unit=8000 and l.discount_amount=3652.17",
-          "select name,state,latest_version from ir_module_module where name='sa_edi_seller_name'"]:
-           c.execute(sql)
-           print('QA',c.fetchall())
+          test "$(git rev-parse HEAD)" = "80ab9ca147a95cebf5b49b6a0740a9f2ca310a30"
+          sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
+          from decimal import Decimal
+          from lxml import etree
+          from odoo import Command,fields
+          from unittest.mock import patch
+          from base64 import b64decode
+          assert env.cr.dbname=='autochapeau_prod_test'
+          mod=env['ir.module.module'].search([('name','=','sa_edi_seller_name')])
+          print('QA VERSION',mod.state,mod.latest_version)
+          assert mod.state=='installed' and mod.latest_version=='17.0.1.0.1'
+          E=env(user=280,context=dict(lang='ar_001',allowed_company_ids=[1],tz='Asia/Riyadh',mail_notify_force_send=False))
+          assert E.user.active and not E.su and E.company.l10n_sa_api_mode=='sandbox'
+          f=E.ref('l10n_sa_edi.edi_sa_zatca')
+          src=env['sale.order'].browse(1955)
+          so=src.copy(dict(user_id=142,team_id=209))
+          so.order_line.filtered(lambda l:l.product_id.id!=4778).unlink()
+          so.order_line.write(dict(discount_type='amount',discount_amount=191.304))
+          so.with_user(142).action_confirm()
+          assert so.amount_total==3000
+          draft=so._create_invoices()
+          assert draft.amount_total==3000
+          def check(root,gross,disc,base,tax,total):
+              def nodes(n): return root.xpath('//*[local-name()=$n]',n=n)
+              allowance,=root.xpath('//*[local-name()="InvoiceLine"]/*[local-name()="AllowanceCharge"][*[local-name()="ChargeIndicator"]="false"]')
+              assert not allowance.xpath('./*[local-name()="MultiplierFactorNumeric" or local-name()="BaseAmount"]')
+              amount=Decimal(allowance.xpath('./*[local-name()="Amount"]/text()')[0])
+              assert amount==Decimal(disc)
+              for name,value in [('PayableAmount',total),('TaxInclusiveAmount',total),('LineExtensionAmount',base),('TaxAmount',tax),('PriceAmount',gross)]:
+                  assert Decimal(nodes(name)[0].text)==Decimal(value),name
+              assert Decimal(gross)-amount==Decimal(base) and Decimal(base)+Decimal(tax)==Decimal(total)
+              print('QA XML',gross,amount,base,tax,total,'no percent or base')
+          for gross,disc,base,tax,total in [('8000','3652.170','4347.83','652.17','5000.00'),('2800','191.30','2608.70','391.30','3000.00')]:
+              if gross=='8000':
+                  inv=draft.copy()
+                  inv.invoice_line_ids.write(dict(price_unit=8000,quantity=1,discount_type='amount',discount_amount=3652.170,discount=45.652125))
+              else: inv=draft
+              inv=inv.with_env(E)
+              print('QA draft',inv.amount_untaxed,inv.amount_tax,inv.amount_total)
+              assert inv.amount_total==float(total)
+              inv.action_post()
+              env.flush_all()
+              assert inv.state=='posted' and inv.amount_total==float(total) and inv.amount_tax==float(tax) and inv.currency_id.is_zero(sum(inv.line_ids.mapped('balance')))
+              print('QA posted',inv.env.lang,inv.amount_total)
+              class Halt(Exception): pass
+              def intercept(self,invoice,signed_xml,credentials):
+                  root=etree.fromstring(signed_xml)
+                  check(root,gross,disc,base,tax,total)
+                  assert invoice.env.uid==280 and not invoice.env.su
+                  assert root.xpath('//*[local-name()="SignatureValue"]/text()')
+                  assert root.xpath('//*[local-name()="ID"][text()="QR"]/following-sibling::*/*/text()')
+                  print('QA SIGNATURE AND QR PRESENT')
+                  raise Halt()
+              with patch.object(type(f),'_l10n_sa_submit_einvoice',intercept):
+                  try:
+                      inv.button_process_edi_web_services()
+                      raise AssertionError('transport not reached')
+                  except Halt: pass
+          env.cr.rollback()
+          assert not draft.exists()
+          print('QA PASS ROLLED BACK')
+
           PY
 
           REMOTE
