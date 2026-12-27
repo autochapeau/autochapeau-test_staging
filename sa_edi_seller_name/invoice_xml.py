@@ -16,10 +16,11 @@ class InvoiceXml(models.AbstractModel):
         gross = line.currency_id.round(line.price_unit * line.quantity)
         for allowance in vals["allowance_charge_vals"]:
             if allowance.get("allowance_charge_reason_code") == 95:
-                allowance.update(
-                    base_amount=gross,
-                    amount=line.currency_id.round(gross - line.price_subtotal),
-                    multiplier_factor=100 * line.discount_amount / (line.price_unit * line.quantity),
-                )
+                # A fixed allowance has no percentage. Export the monetary
+                # difference alone, since rounding a derived rate to two
+                # decimals (BR-KSA-DEC-01) would change the invoice total.
+                allowance.pop("multiplier_factor", None)
+                allowance.pop("base_amount", None)
+                allowance["amount"] = line.currency_id.round(gross - line.price_subtotal)
                 vals["price_vals"]["price_amount"] = FloatFmt(line.price_unit, 1, 10)
         return vals
