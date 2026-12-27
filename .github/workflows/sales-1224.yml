@@ -64,6 +64,8 @@ jobs:
               assert Decimal(gross)-amount==Decimal(base) and Decimal(base)+Decimal(tax)==Decimal(total)
               print('QA XML',gross,amount,base,tax,total,'no percent or base')
           for gross,disc,base,tax,total in [('8000','3652.170','4347.83','652.17','5000.00'),('2800','191.30','2608.70','391.30','3000.00')]:
+              env.flush_all()
+              sp=env.cr.savepoint()
               if gross=='8000':
                   inv=draft.copy()
                   inv.invoice_line_ids.write(dict(price_unit=8000,quantity=1,discount_type='amount',discount_amount=3652.170,discount=45.652125))
@@ -89,10 +91,18 @@ jobs:
                       inv.button_process_edi_web_services()
                       raise AssertionError('transport not reached')
                   except Halt: pass
+              sp.close(rollback=True)
           env.cr.rollback()
           assert not draft.exists()
           print('QA PASS ROLLED BACK')
 
+          PY
+          sudo -n docker exec -i "$cid" python3 - <<'PY'
+          import requests
+          try:
+           r=requests.get("https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal/compliance",timeout=12,allow_redirects=False)
+           print("QA sandbox connection",r.status_code)
+          except Exception as ex: print("QA sandbox connection",type(ex).__name__)
           PY
 
           REMOTE
