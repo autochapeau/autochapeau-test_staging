@@ -31,55 +31,21 @@ jobs:
           cid=$(sudo -n docker ps --filter "label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo" --format '{{.ID}}' | head -1)
           test -n "$cid"
           git rev-parse HEAD
-          initial="$cid"
-          for step in {1..190}; do
-            cid=$(sudo -n docker ps --filter 'label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo' --format '{{.ID}}' | head -1)
-            if [ -n "$cid" ] && [ "$cid" != "$initial" ] && [ "$(git rev-parse HEAD)" = "a2c2ecfb31475606f3347c42d636070fb04793fb" ]; then
-              if sudo -n docker exec "$cid" python3 -c 'import urllib.request;assert b"name=\x22login\x22" in urllib.request.urlopen("http://127.0.0.1:8069/web/login?db=autochapeau_prod_test",timeout=5).read()' 2>/dev/null; then break; fi
-            fi
-            sleep 5
-          done
-          test "$cid" != "$initial"
-          git rev-parse HEAD
-          test "$(git rev-parse HEAD)" = "a2c2ecfb31475606f3347c42d636070fb04793fb"
-          sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |[A-Za-z.]+Error:|psycopg2.errors)' | cut -c1-220
-          from lxml import etree
-          from odoo.tools.safe_eval import safe_eval
-          assert env.cr.dbname=="autochapeau_prod_test"
-          mod=env['ir.module.module'].search([('name','=','cars_management')])
-          assert mod.state=='installed' and mod.latest_version=='17.0.1.2.1'
-          print("QA version",mod.latest_version)
-          action=env.ref('cars_management.fleet_vehicle_action')
-          assert action.res_model=='fleet.vehicle'
-          for lang,label in [('ar_001','رقم الشاسيه'),('en_US','Chassis Number')]:
-              V=env['fleet.vehicle'].with_user(2).with_context(lang=lang)
-              arch=etree.fromstring(V.get_view(view_id=action.search_view_id.id or None,view_type='search')['arch'])
-              vin,=arch.xpath("//field[@name='vin_sn']")
-              print("QA VIN field",lang,vin.get('string'))
-              assert vin.get('string')==label and vin.get('operator')=='ilike'
-              assert arch.xpath("//field[@name='partner_phone_search']") and arch.xpath("//field[@name='license_plate']")
-              general=arch.xpath("//field[@name='name']")[0].get('filter_domain')
-              sample=V.search([('vin_sn','!=',False)],limit=120).filtered(lambda v: len(v.vin_sn)>=8 and any(x.isalpha() for x in v.vin_sn))[:1]
-              assert sample
-              for term in (sample.vin_sn,sample.vin_sn[-6:],sample.vin_sn.swapcase()):
-                  direct=V.search([(vin.get('name'),vin.get('operator'),term)])
-                  combined=V.search(safe_eval(general,{'self':term}))
-                  assert sample in direct and sample in combined
-                  assert all(term.lower() in v.vin_sn.lower() for v in direct)
-              assert not V.search([('vin_sn','ilike','IMPOSSIBLEVIN00000000000000')])
-              print('QA PASS full, partial, case insensitive, general, negative',lang)
-              plate=V.search([('license_plate','!=',False)],limit=1)
-              assert plate and plate in V.search(safe_eval(general,{'self':plate.license_plate}))
-              phones=V.search(['|',('partner_id.mobile','!=',False),('partner_id.phone','!=',False)],limit=100)
-              vehicle=phones.filtered(lambda v: len(v.partner_phone_search.replace(' ',''))>=7)[:1]
-              assert vehicle
-              term=max(vehicle.partner_phone_search.split(),key=len)[-7:]
-              assert vehicle in V.search(safe_eval(general,{'self':term}))
-              assert vehicle in V.search([('partner_phone_search','ilike',term)])
-              print('QA PASS plate and phone',lang)
-          env.cr.rollback()
-          print('QA PASS VIN SEARCH COMPLETE')
-
+          sudo -n docker exec -i "$cid" python3 - <<'PY'
+          from odoo.tools import config
+          import psycopg2
+          config.parse_config([])
+          db='autochapeau_prod_test'
+          conn=psycopg2.connect(dbname=db,**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
+          conn.set_session(readonly=True)
+          c=conn.cursor()
+          for sql in [
+          "select l10n_sa_api_mode,count(*) from res_company group by 1",
+          "select max(invoice_date),count(*) filter(where name like 'INV/2026/%' and right(name,5)::integer=10966) from account_move where move_type='out_invoice' and state='posted' and name ~ '^INV/2026/[0-9]+$'",
+          "select count(*) from account_move m join account_move_line l on m.id=l.move_id where m.move_type='out_invoice' and m.amount_total=5000 and l.price_unit=8000 and l.discount_amount=3652.17",
+          "select name,state,latest_version from ir_module_module where name='sa_edi_seller_name'"]:
+           c.execute(sql)
+           print('QA',c.fetchall())
           PY
 
           REMOTE
