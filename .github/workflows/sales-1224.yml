@@ -133,12 +133,15 @@ jobs:
               if tag(child) not in ('Name','ClassifiedTaxCategory'):item.remove(child)
           one('./cac:InvoiceLine/cac:Item/cbc:Name').text='Vehicle protection service'
           for reason in tree.xpath('//cbc:AllowanceChargeReason',namespaces=ns):reason.text='Discount'
+          one('./cac:AdditionalDocumentReference[cbc:ID="QR"]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject').text='N/A'
+          unexpected=[]
           for el in tree.iter():
               if not isinstance(el.tag,str) or not (el.text or '').strip(): continue
               if el.xpath('ancestor::*[local-name()="UBLExtensions"]'): continue
               value=el.text.strip()
               if value not in {'TEST-'+uid[:8],uid,'reporting:1.0','SAR','ICV','PIH','QR','N/A','urn:oasis:names:specification:ubl:signature:Invoice','urn:oasis:names:specification:ubl:dsig:enveloped:xades','King Fahd Road','Al Olaya','Riyadh','SA','VAT',seller,'QA Customer','Vehicle protection service','Discount','false','S','NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='} and not re.fullmatch(r'[0-9:.\-]+',value):
-                  raise ValueError('Unexpected node '+tag(el))
+                  unexpected.append(tag(el))
+          if unexpected: raise ValueError('Unexpected node '+','.join(unexpected))
           print('QA identities replaced, transaction rolled back')
           co=SimpleNamespace(vat=vat,display_name=seller,l10n_sa_private_key=env['res.company']._l10n_sa_generate_private_key())
           co.sudo=lambda:co
