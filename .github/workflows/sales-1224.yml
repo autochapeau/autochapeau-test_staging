@@ -22,7 +22,7 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=4" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=6" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
@@ -40,7 +40,7 @@ jobs:
               for root in d.glob(sub):
                   print('TEST_FILES',[(p.name,p.stat().st_size) for p in root.iterdir() if p.is_file()])
                   if (root/'incoming').exists():
-                      print('TEST_FILES received',sum(1 for p in (root/'incoming').rglob('*') if p.is_file()))
+                      print('TEST_FILES copied MB',sum(p.stat().st_size for p in (root/'incoming').rglob('*') if p.is_file())//1048576);print('TEST_FILES received',sum(1 for p in (root/'incoming').rglob('*') if p.is_file()))
                   for p in root.glob('*.log'):
                       for l in [x for x in p.read_text(errors='replace').splitlines() if re.search('Error:|ERROR |Exception:|CRITICAL |AssertionError|Modules loaded|^  File ',x)][-4:]:
                           if not re.search('password|secret|token|user_id|query:|credential|private_key',l,re.I):print('TEST_LOG',p.name,l[:160])
