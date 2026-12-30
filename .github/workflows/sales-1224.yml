@@ -52,6 +52,7 @@ jobs:
           from odoo.cli import main
           main()
           ' shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |AssertionError|ValueError: Unexpected node|[a-zA-Z.]+Error:)' | cut -c1-170
+          from base64 import b64decode
           from decimal import Decimal as D
           from lxml import etree
           import re
@@ -99,6 +100,7 @@ jobs:
                   check_xml(etree.fromstring(xml),inv)
           env.cr.rollback()
           print('QA verified')
+
 
           import uuid, requests, re
           from base64 import b64encode
