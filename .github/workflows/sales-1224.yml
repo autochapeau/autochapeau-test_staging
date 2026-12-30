@@ -15,26 +15,36 @@ jobs:
     steps:
       - name: Check staging Odoo only
         env:
-          GH_TOKEN: ${{ github.token }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52726276235/logs" > bundle.zip
-          unzip -p bundle.zip |grep -aE '10:00:2[67].*'|grep -viE 'token|secret|password|credential|@|private_key|bad query:'|cut -c1-185|tail -35 > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' >> summary <<'REMOTE'
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' > summary <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          df -h /
+          sudo -n docker exec -i "$cid" python3 - <<'PY'
+          from odoo.tools import config
+          import psycopg2
+          config.parse_config([])
+          conn=psycopg2.connect(dbname='autochapeau_prod_test',**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
+          conn.set_session(readonly=True)
+          c=conn.cursor()
+          c.execute("select state,now()-xact_start,wait_event,pg_blocking_pids(pid),left(query,7),query ilike '%registry%' from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and xact_start is not null limit 8")
+          print('TEST_PG',c.fetchall())
+          c.execute("select count(*) from pg_locks where relation='filter_registry'::regclass")
+          print('TEST_LOCKS',c.fetchall())
+          PY
+          git diff --name-only HEAD d52143aaf763275044636d2524ed2738690a02ec
+          sudo -n docker service inspect autochapeau_staging_odoo_odoo --format '{{.Spec.Mode.Replicated.Replicas}}'
 
           REMOTE
       - name: Report filtered TEST result
