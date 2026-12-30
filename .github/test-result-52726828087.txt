@@ -1,0 +1,7 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+TEST_PG []
+TEST_LOCKS [(0,)]
+sa_edi_seller_name/__manifest__.py
+sa_edi_seller_name/invoice_xml.py
+1
+run=52726828087 result=success
