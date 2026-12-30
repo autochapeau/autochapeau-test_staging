@@ -1,0 +1,9 @@
+52722357743	a5fd8e7	in_progress	
+52721869770	5e080b0	in_progress	
+52721677788	587e769	completed	success
+52709393764	62872ee	completed	success
+Up 3 days
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   24G  4.7G  84% /
+TEST_FILES [('database.dump', 104737494), ('scratch-restore.private.log', 568), ('filestore-manifest.json', 4724533)]
+run=52722357743 result=success
