@@ -1,0 +1,50 @@
+SHA256:077Sd5sJlbMFK4oVc0tYWIYZpb2I+gbTPtofgM2Vv5s
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   28G  956M  97% /
+/dev/sda15      124M   12M  112M  10% /boot/efi
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          26        10        7.756GB   4.927GB (63%)
+Containers      31        6         8.44MB    2.472MB (29%)
+Local Volumes   16        2         8.315GB   384.8MB (4%)
+Build Cache     73        0         1.695GB   1.695GB
+8.0K	/var/lib/odoo/addons
+288K	/var/lib/odoo/commission_upgrade_preservation
+3.5G	/var/lib/odoo/filestore
+125M	/var/lib/odoo/mobile_unique_upgrade
+440M	/var/lib/odoo/production-release-backups
+4.0K	/var/lib/odoo/production-release-checkpoint.json
+1.2M	/var/lib/odoo/sessions
+99M	/var/lib/odoo/test-commission-save-backups
+195M	/var/lib/odoo/test-discount-approval-backups
+99M	/var/lib/odoo/test-order-type-release-backups
+101M	/var/lib/odoo/test-refresh-backups
+98M	/var/lib/odoo/website-rollback-backups
+4.0K	/var/lib/odoo/test-refresh-backups/latest-before-production.json
+4.0K	/var/lib/odoo/test-refresh-backups/production-copy-44505400366
+4.0K	/var/lib/odoo/test-refresh-backups/production-copy-44510251918
+4.0K	/var/lib/odoo/test-refresh-backups/production-copy-44512412979
+51M	/var/lib/odoo/test-refresh-backups/test-before-production-20261119T102025Z
+51M	/var/lib/odoo/test-refresh-backups/test-before-production-20261119T102148Z
+21G	/var
+19G	/var/lib
+3.2G	/home
+2.1G	/home/admin
+1.8G	/var/log
+965M	/home/ext_omar_garana_gulfboost_com
+609M	/tmp
+449M	/var/cache
+158M	/home/f_katranji_autochapeau_com
+99M	/tmp/website-test-release-44265663945
+99M	/tmp/website-test-release-44263348862
+99M	/tmp/website-test-release-43936071121
+99M	/tmp/website-test-release-43934738440
+99M	/tmp/website-test-release-43932441771
+99M	/tmp/website-test-release-43931056370
+12M	/tmp/ac-notifications-feature-review
+1.6M	/var/mail
+1.4M	/var/backups
+536K	/tmp/test-refresh-tools-44527182519
+536K	/tmp/test-refresh-tools-44525981999
+[('test_before_refresh_44512412979', '399 MB'), ('autochapeau_prod_test', '1447 MB')]
+run=52707744675 result=success
