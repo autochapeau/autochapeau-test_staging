@@ -1,0 +1,39 @@
+2026-12-30T10:00:27.7241500Z     return modules.registry.Registry(database_name)
+2026-12-30T10:00:27.7241989Z   File "/usr/lib/python3/dist-packages/odoo/modules/registry.py", line 75, in __new__
+2026-12-30T10:00:27.7242605Z     return cls.new(db_name)
+2026-12-30T10:00:27.7243045Z   File "<decorator-gen-16>", line 2, in new
+2026-12-30T10:00:27.7243488Z   File "/usr/lib/python3/dist-packages/odoo/tools/func.py", line 87, in locked
+2026-12-30T10:00:27.7243938Z     return func(inst, *args, **kwargs)
+2026-12-30T10:00:27.7244366Z   File "/usr/lib/python3/dist-packages/odoo/modules/registry.py", line 96, in new
+2026-12-30T10:00:27.7244910Z     odoo.modules.load_modules(registry, force_demo, status, update_module)
+2026-12-30T10:00:27.7245480Z   File "/usr/lib/python3/dist-packages/odoo/modules/loading.py", line 617, in load_modules
+2026-12-30T10:00:27.7245962Z     model._register_hook()
+2026-12-30T10:00:27.7246406Z   File "/mnt/extra-addons/access_roles/models/filter_registry.py", line 42, in _register_hook
+2026-12-30T10:00:27.7246892Z     self.get_all_filters()
+2026-12-30T10:00:27.7247341Z   File "/mnt/extra-addons/access_roles/models/filter_registry.py", line 103, in get_all_filters
+2026-12-30T10:00:27.7247851Z     self._create_or_update_filter(
+2026-12-30T10:00:27.7248354Z   File "/mnt/extra-addons/access_roles/models/filter_registry.py", line 115, in _create_or_update_filter
+2026-12-30T10:00:27.7248879Z     existing_filter = self.search([
+2026-12-30T10:00:27.7249294Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 1623, in search
+2026-12-30T10:00:27.7249838Z     return self.search_fetch(domain, [], offset=offset, limit=limit, order=order)
+2026-12-30T10:00:27.7250396Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 1646, in search_fetch
+2026-12-30T10:00:27.7250962Z     query = self._search(domain, offset=offset, limit=limit, order=order or self._order)
+2026-12-30T10:00:27.7251521Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 5443, in _search
+2026-12-30T10:00:27.7251965Z     self._flush_search(domain, order=order)
+2026-12-30T10:00:27.7252407Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 5413, in _flush_search
+2026-12-30T10:00:27.8894924Z     self.env[model_name].flush_model(field_names)
+2026-12-30T10:00:27.8895734Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 6364, in flush_model
+2026-12-30T10:00:27.8896433Z     self._flush(fnames)
+2026-12-30T10:00:27.8897016Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 6466, in _flush
+2026-12-30T10:00:27.8898093Z     model.browse(ids)._write(vals)
+2026-12-30T10:00:27.8898715Z   File "/usr/lib/python3/dist-packages/odoo/models.py", line 4550, in _write
+2026-12-30T10:00:27.8899346Z     cr.execute(SQL(
+2026-12-30T10:00:27.8899892Z   File "/usr/lib/python3/dist-packages/odoo/sql_db.py", line 342, in execute
+2026-12-30T10:00:27.8900555Z     res = self._obj.execute(query, params)
+2026-12-30T10:00:27.8901179Z psycopg2.errors.LockNotAvailable: canceling statement due to lock timeout
+2026-12-30T10:00:27.8902013Z CONTEXT:  while updating tuple (128***,62) in relation "filter_registry"
+2026-12-30T10:00:27.8902401Z 
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   25G  3.9G  87% /
+run=52726707666 result=success
