@@ -1,0 +1,11 @@
+52722722244	005a9ba	in_progress	
+52722614907	5e9faa6	in_progress	
+52722357743	a5fd8e7	completed	success
+52721869770	5e080b0	completed	success
+Up 3 days
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   22G  6.1G  79% /
+TEST_FILES [('original-test-service.private.json', 3169), ('rollback-backup.json', 838), ('transfer.private.json', 163), ('receive.py', 6274)]
+TEST_FILES received 2474
+TEST_FILES [('database.dump', 104737494), ('scratch-restore.private.log', 568), ('test-service.private.json', 8324), ('filestore-manifest.json', 4724533), ('backup.json', 838)]
+run=52722722244 result=success
