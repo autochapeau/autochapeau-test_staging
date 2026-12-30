@@ -1,0 +1,35 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+production-release-backups
+3.0G	production-release-backups/20261129T183603Z
+144M	production-release-backups/20261207T182634Z
+106M	production-release-backups/20261219T101025Z
+104M	production-release-backups/20261219T160350Z
+4.0K	production-release-backups/20261207T131027Z
+4.0K	production-release-backups/20261119T132059Z
+test-commission-save-backups
+99M	test-commission-save-backups/50916259076
+test-discount-approval-backups
+99M	test-discount-approval-backups/51043168101
+97M	test-discount-approval-backups/51045923486
+4.0K	test-discount-approval-backups/51045319609
+test-order-type-release-backups
+99M	test-order-type-release-backups/50901865489
+test-refresh-backups
+134M	test-refresh-backups/production-copy-44512412979
+51M	test-refresh-backups/test-before-production-20261119T102148Z
+51M	test-refresh-backups/test-before-production-20261119T102025Z
+20K	test-refresh-backups/production-copy-44510251918
+20K	test-refresh-backups/production-copy-44505400366
+4.0K	test-refresh-backups/latest-before-production.json
+website-rollback-backups
+3.0G	website-rollback-backups/20261121
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          26        10        7.756GB   4.927GB (63%)
+Containers      31        6         8.45MB    2.472MB (29%)
+Local Volumes   16        2         8.315GB   384.8MB (4%)
+Build Cache     73        0         1.695GB   1.695GB
+Total:	2.91GB
+Total reclaimed space: 3.804GB
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   22G  6.9G  76% /
+run=52721677788 result=success
