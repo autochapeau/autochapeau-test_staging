@@ -1,0 +1,19 @@
+52726276235	completed	failure
+2026-12-30T09:59:50.6272377Z [36;1mecho "Changed modules: $MODULES"[0m
+2026-12-30T09:59:50.6351597Z [36;1mecho "Deployment completed successfully."[0m
+2026-12-30T10:00:27.7151561Z KeyError: 'autochapeau_prod_test'
+2026-12-30T10:00:27.7236723Z KeyError: 'autochapeau_prod_test'
+2026-12-30T10:00:28.3669619Z ##[error]Process completed with exit code 1.
+2026-12-30T09:59:50.6272374Z [36;1mecho "Changed modules: $MODULES"[0m
+2026-12-30T09:59:50.6351594Z [36;1mecho "Deployment completed successfully."[0m
+2026-12-30T10:00:27.7151558Z KeyError: 'autochapeau_prod_test'
+2026-12-30T10:00:27.7236720Z KeyError: 'autochapeau_prod_test'
+2026-12-30T10:00:28.3669592Z ##[error]Process completed with exit code 1.
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   25G  3.9G  87% /var/lib/odoo
+TEST_DB [('17.0.1.0.1', 'installed')]
+TEST_DB [('sandbox',)]
+TEST_DB [(0,)]
+TEST_DB [(0,)]
+run=52726285691 result=success
