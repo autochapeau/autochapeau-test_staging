@@ -21,21 +21,18 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          ssh-keyscan -p "$SSH_PORT" -t ed25519 "$SSH_HOST" 2>/dev/null |ssh-keygen -lf - |awk '{print $2}' > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' >> summary <<'REMOTE'
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' > summary <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          df -h -x tmpfs -x overlay -x devtmpfs
-          sudo -n docker system df
-          sudo -n docker exec "$cid" bash -c 'du -sh /var/lib/odoo/* /var/lib/odoo/test-refresh-backups/* 2>/dev/null || true; du -sh /var/lib/odoo/test-refresh-backups/* 2>/dev/null || true'
-          sudo -n du -xhd1 /var /home /var/lib/docker /tmp 2>/dev/null |sort -rh|head -20
+          sudo -n docker ps --format '{{.Image}}'|cut -d/ -f3-|cut -c1-60
+          sudo -n docker exec -u 0 "$cid" du -sh /var/lib/odoo/filestore/autochapeau_prod_test
           sudo -n docker exec -i "$cid" python3 - <<'PY'
           from odoo.tools import config
           import psycopg2
@@ -43,9 +40,13 @@ jobs:
           conn=psycopg2.connect(dbname='autochapeau_prod_test',**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
           conn.set_session(readonly=True)
           c=conn.cursor()
-          c.execute("select datname,pg_size_pretty(pg_database_size(datname)) from pg_database where datname like 'test_%' or datname='autochapeau_prod_test'")
-          print(c.fetchall())
+          c.execute("select count(distinct store_fname),sum(file_size) from ir_attachment")
+          print('attachments',c.fetchall())
           PY
+          sudo -n docker exec -u 0 "$cid" bash -c 'du -sh /var/lib/odoo/filestore/* |head -10'
+          sudo -n docker ps --format '{{.Image}}'|grep -i postgres || true
+          sudo -n docker image ls --filter dangling=true -q|wc -l
+
           REMOTE
       - name: Report filtered TEST result
         if: always()
