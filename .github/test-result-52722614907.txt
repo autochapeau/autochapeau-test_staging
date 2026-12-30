@@ -1,0 +1,9 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+TEST_OLD_BACKUP_REMOVED=production-release-backups/20261129T183603Z
+TEST_OLD_BACKUP_REMOVED=production-release-backups/20261207T182634Z
+TEST_OLD_BACKUP_REMOVED=website-rollback-backups/20261121
+TEST_OLD_BACKUP_REMOVED=test-refresh-backups/test-before-production-20261119T102025Z
+TEST_OLD_BACKUP_REMOVED=test-refresh-backups/test-before-production-20261119T102148Z
+TEST_RECEIVER_READY={"run_id": "52708090207", "rollback_backup": "/var/lib/odoo/test-refresh-backups/test-before-production-20261230T093212Z", "minimum_free_bytes": 6689943552}
+TEST_REFRESH_PRIVATE_LOG=/var/lib/odoo/test-refresh-backups/production-copy-52708090207/upgrade.private.log
+run=52722614907 result=failure
