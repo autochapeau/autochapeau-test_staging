@@ -1,0 +1,17 @@
+52726276235	completed	failure
+2026-12-30T10:03:51.7731449Z [36;1mecho "Changed modules: $MODULES"[0m
+2026-12-30T10:03:51.7798667Z [36;1mecho "Deployment completed successfully."[0m
+2026-12-30T10:11:43.2875729Z Changed modules: sa_edi_seller_name
+2026-12-30T10:22:59.5392425Z ##[error]Process completed with exit code 1.
+2026-12-30T10:03:51.7731447Z [36;1mecho "Changed modules: $MODULES"[0m
+2026-12-30T10:03:51.7798661Z [36;1mecho "Deployment completed successfully."[0m
+2026-12-30T10:11:43.2875690Z Changed modules: sa_edi_seller_name
+2026-12-30T10:22:59.5392399Z ##[error]Process completed with exit code 1.
+d52143aaf763275044636d2524ed2738690a02ec
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   25G  3.9G  87% /var/lib/odoo
+TEST_DB [('17.0.1.0.2', 'installed')]
+TEST_DB [('sandbox',)]
+TEST_DB [(0,)]
+TEST_DB [(0,)]
+run=52726918217 result=success
