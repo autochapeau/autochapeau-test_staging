@@ -1,0 +1,20 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+psycopg2.errors.InvalidTableDefinition: cannot drop columns from view
+        ],
+        string="ZATCA",
+        readonly=True,
+    )
+
+    def init(self):
+        self.env.cr.execute("""
+            CREATE OR REPLACE VIEW ac_order_status_monitor AS (
+
+                -- One row for every work order, including child work orders.
+                SELECT
+                    w.id AS id,
+                    w.id AS work_order_id,
+                    w.name AS work_order_name,
+                    COALESCE(w.sale_order_id, a.sale_order_id) AS sale_order_id,
+                    so.name AS sale_order_name,
+                    so.date_order AS sale_order_date,
+run=52724449861 result=success
