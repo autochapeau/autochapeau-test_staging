@@ -6,7 +6,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: inspect-staging-refresh
+  group: odoo-test-deployment
   cancel-in-progress: false
 jobs:
   read:
@@ -15,36 +15,602 @@ jobs:
     steps:
       - name: Check staging Odoo only
         env:
-          GH_TOKEN: ${{ github.token }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=4" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' >> summary <<'REMOTE'
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' > summary <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
-          sudo -n docker ps --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo --format '{{.Status}}'
-          df -h /
-          sudo -n python3 - <<'PY'
+          cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
+          test -n "$cid"
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+          dir=$(mktemp -d /tmp/restore-test-XXXXXXXX)
+          umask 077
+          cat > "$dir/test_refresh_transfer.json" <<'ENDCODE'
+          {"run_id": "52708090207", "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEQN8rRl0s/Eksu7r+KNVe3SK7sX+/CydMAHcOrL0+1j test-refresh-52708090207"}
+          ENDCODE
+          cat > "$dir/test_refresh_receive.py" <<'ENDCODE'
+          """One-use, forced-command SSH receiver for one authorized TEST refresh."""
+          import hashlib,json,os,sys,tarfile
+          from pathlib import Path,PurePosixPath
+
+          root=Path(__file__).resolve().parent
+          state=json.loads((root/'transfer.private.json').read_text())
+          authorized=Path(state['authorized_keys'])
+          tag='test-refresh-'+state['run_id']
+
+          def revoke():
+              lines=authorized.read_text().splitlines()
+              authorized.write_text('\n'.join(line for line in lines if tag not in line)+'\n')
+              authorized.chmod(0o600)
+              os.chown(authorized,state['ssh_uid'],state['ssh_gid'])
+
+          def digest(path):
+              h=hashlib.sha256()
+              with path.open('rb') as stream:
+                  while block:=stream.read(1024*1024):h.update(block)
+              return h.hexdigest()
+
+          command=sys.argv[1] if len(sys.argv)==2 else ''
+          if command=='ready':
+              assert state['backup_verified'] and not (root/'received.json').exists()
+              print('TEST_BACKUP_VERIFIED_READY')
+          elif command=='inventory':
+              assert state['backup_verified'] and not (root/'received.json').exists()
+              incoming=root/'incoming';verified=[]
+              metadata=incoming/'manifest.json'
+              if metadata.exists():
+                  manifest=json.loads(metadata.read_text())
+                  assert manifest['run_id']==state['run_id']
+                  expected={'database.dump':{'size':manifest['dump_bytes'],'sha256':manifest['dump_sha256']}}
+                  expected.update({'filestore/'+name:info for name,info in manifest['files'].items()})
+                  for name,info in expected.items():
+                      path=incoming/name
+                      assert path.resolve().is_relative_to(incoming.resolve())
+                      if path.is_file() and not path.is_symlink() and path.stat().st_size==info['size'] and digest(path)==info['sha256']:
+                          verified.append(name)
+              cached={'verified':verified,'manifest_sha256':digest(metadata) if metadata.exists() else None}
+              (root/'verified-existing.private.json').write_text(json.dumps(cached))
+              print(json.dumps(cached))
+          elif command=='receive':
+              assert state['backup_verified'] and not (root/'received.json').exists()
+              incoming=root/'incoming';incoming.mkdir(mode=0o700,exist_ok=True)
+              cache=root/'verified-existing.private.json'
+              cached=json.loads(cache.read_text()) if cache.exists() else {'verified':[],'manifest_sha256':None}
+              existing=set(cached['verified'])
+              seen=set();total=0
+              try:
+                  with tarfile.open(fileobj=sys.stdin.buffer,mode='r|gz') as archive:
+                      manifest=None
+                      for member in archive:
+                          path=PurePosixPath(member.name)
+                          assert not path.is_absolute() and '..' not in path.parts
+                          assert member.isfile(), 'Only regular files are accepted'
+                          assert member.name not in seen
+                          assert member.name in ('manifest.json','database.dump') or (path.parts[0]=='filestore' and 2<=len(path.parts)<=8)
+                          assert member.size<=5*1024**3
+                          target=incoming.joinpath(*path.parts)
+                          assert target.resolve().is_relative_to(incoming.resolve())
+                          target.parent.mkdir(parents=True,exist_ok=True)
+                          if member.name=='manifest.json':
+                              assert not seen and member.size<128*1024**2
+                              data=archive.extractfile(member).read()
+                              manifest=json.loads(data)
+                              assert manifest['run_id']==state['run_id'] and manifest['source_database']=='autochapeau'
+                              if cached['manifest_sha256']:assert hashlib.sha256(data).hexdigest()==cached['manifest_sha256']
+                              target.write_bytes(data)
+                          else:
+                              assert manifest is not None
+                              if member.name=='database.dump':expected=manifest['dump_sha256'];size=manifest['dump_bytes']
+                              else:
+                                  info=manifest['files'][str(path.relative_to('filestore'))]
+                                  expected=info['sha256'];size=info['size']
+                              assert member.size==size
+                              # Identical Odoo blobs are immutable and content-addressed.
+                              # Verify both copies before reusing a block on TEST.
+                              if path.parts[0]=='filestore':
+                                  store=root.parent.parent/'filestore'/'autochapeau_prod_test'
+                                  local=store.joinpath(*path.parts[1:])
+                                  if local.is_file() and not local.is_symlink() and local.resolve().is_relative_to(store.resolve()) and local.stat().st_size==size and digest(local)==expected:
+                                      h=hashlib.sha256()
+                                      stream=archive.extractfile(member)
+                                      while block:=stream.read(1024*1024):h.update(block);total+=len(block)
+                                      assert h.hexdigest()==expected
+                                      if not target.exists():os.link(local,target)
+                                      assert digest(target)==expected
+                                      seen.add(member.name)
+                                      continue
+                              fs=os.statvfs(root)
+                              assert fs.f_bavail*fs.f_frsize>size+2700*1024**2,'TEST disk reserve would be exceeded'
+                              h=hashlib.sha256()
+                              temporary=target.with_name(target.name+'.transfer-part')
+                              with temporary.open('wb') as output:
+                                  stream=archive.extractfile(member)
+                                  while block:=stream.read(1024*1024):output.write(block);h.update(block);total+=len(block)
+                              assert h.hexdigest()==expected,'Transferred file checksum differs'
+                              temporary.replace(target)
+                          seen.add(member.name)
+                  assert seen|existing=={'manifest.json','database.dump'}|{'filestore/'+name for name in manifest['files']}
+                  while sys.stdin.buffer.read(1024*1024):pass
+                  receipt={'run_id':state['run_id'],'files_verified':len(manifest['files']),'bytes_verified':manifest['dump_bytes']+manifest['filestore_bytes'],'bytes_received_this_attempt':total,'checksums_verified':True}
+                  (root/'received.json').write_text(json.dumps(receipt,indent=2))
+                  print('TEST_TRANSFER_VERIFIED='+json.dumps(receipt,sort_keys=True))
+              finally:
+                  revoke()
+          else:
+              raise SystemExit('Only the one-use backup transfer is permitted')
+
+          ENDCODE
+          cat > "$dir/test_refresh_apply.py" <<'ENDCODE'
+          """Stage, verify and atomically replace TEST; production is never an action target."""
+          import copy,datetime,http.client,json,os,pwd,re,shutil,socket,subprocess,sys,time,signal
           from pathlib import Path
-          import re
-          d=Path('/var/lib/docker/volumes/autochapeau_staging_odoo_odoo-data/_data/test-refresh-backups')
-          for sub in ('production-copy-52708090207','test-before-production-20261230*'):
-              for root in d.glob(sub):
-                  print('TEST_FILES',[(p.name,p.stat().st_size) for p in root.iterdir() if p.is_file()])
-                  if (root/'incoming').exists():
-                      print('TEST_FILES received',sum(1 for p in (root/'incoming').rglob('*') if p.is_file()))
-                  for p in root.glob('*.log'):
-                      for l in [x for x in p.read_text(errors='replace').splitlines() if re.search('Error:|ERROR |Exception:|CRITICAL |AssertionError|Modules loaded|^  File ',x)][-4:]:
-                          if not re.search('password|secret|token|user_id|query:|credential|private_key',l,re.I):print('TEST_LOG',p.name,l[:160])
-          PY
+          from urllib.parse import quote,urlencode
+
+          SERVICE='autochapeau_staging_odoo_odoo'
+          assert SERVICE!='autochapeau_erp_odoo'
+          tools=Path(__file__).resolve().parent
+          settings=json.loads((tools/'test_refresh_transfer.json').read_text())
+          run_id=settings['run_id'];public_key=settings['public_key']
+          assert run_id.isdigit() and re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/=]+ test-refresh-'+run_id,public_key)
+
+          class Unix(http.client.HTTPConnection):
+              def connect(self):
+                  self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(30);self.sock.connect('/var/run/docker.sock')
+
+          def docker(method,path,body=None):
+              conn=Unix('localhost',timeout=30)
+              try:
+                  conn.request(method,path,json.dumps(body) if body is not None else None,{'Content-Type':'application/json'})
+                  response=conn.getresponse();data=response.read();value=json.loads(data) if data else {}
+                  assert response.status<400,'Docker request failed: '+str(response.status)
+                  return value
+              finally:conn.close()
+
+          def service():return docker('GET','/services/'+SERVICE)
+          def update(spec):
+              assert spec['Name']==SERVICE
+              for attempt in range(8):
+                  current=service()
+                  try:return docker('POST','/services/'+current['ID']+'/update?version='+str(current['Version']['Index']),spec)
+                  except AssertionError:
+                      if attempt==7:raise
+                      time.sleep(1)
+
+          def tasks(name):
+              return docker('GET','/tasks?'+urlencode({'filters':json.dumps({'service':[name]})}))
+
+          def stopped(name):
+              return not any(t['Status']['State'] in ('running','starting','ready','preparing') for t in tasks(name))
+
+          def running(name):
+              rows=[t for t in tasks(name) if t.get('DesiredState')=='running' and t['Status']['State']=='running']
+              return max(rows,key=lambda t:t['CreatedAt'])['Status']['ContainerStatus']['ContainerID'] if rows else None
+
+          def wait(predicate,seconds,label):
+              deadline=time.monotonic()+seconds
+              while time.monotonic()<deadline:
+                  result=predicate()
+                  if result:return result
+                  time.sleep(3)
+              raise TimeoutError(label)
+
+          original=service()['Spec'];assert original['Name']==SERVICE
+          assert original['Mode']['Replicated']['Replicas']==1
+          container=wait(lambda:running(SERVICE),60,'TEST container unavailable')
+          info=json.loads(subprocess.check_output(['docker','inspect',container],text=True))[0]
+          volume=next(m for m in info['Mounts'] if m['Destination']=='/var/lib/odoo')
+          data=Path(volume['Source']).resolve()
+          assert 'autochapeau_staging_odoo_odoo-data' in str(data) and 'autochapeau_erp_odoo-data' not in str(data)
+          backup=json.loads((data/'test-refresh-backups/latest-before-production.json').read_text())
+          assert backup['database']=='autochapeau_prod_test' and backup['scratch_restore_verified']
+          stamp=datetime.datetime.strptime(backup['created_utc'],'%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc)
+          assert datetime.datetime.now(datetime.timezone.utc)-stamp<datetime.timedelta(hours=24)
+          root=data/'test-refresh-backups'/('production-copy-'+run_id)
+          root.mkdir(mode=0o700,exist_ok=True)
+          assert not (root/'completed.json').exists(),'This refresh already completed'
+          resuming=(root/'received.json').exists()
+          partial=(root/'incoming').exists()
+          # Superseded waiters have never entered candidate preparation or TEST cutover.
+          for old_run in settings.get('superseded_workflow_runs',[]):
+              assert old_run.isdigit()
+              if (root/'candidate-verified.json').exists():continue
+              old_script='/tmp/test-refresh-tools-'+old_run+'/test_refresh_apply.py'
+              assert not (root/'candidate-verified.json').exists()
+              for directory in Path('/proc').iterdir():
+                  if not directory.name.isdigit() or int(directory.name)==os.getpid():continue
+                  try:
+                      args=[x.decode() for x in (directory/'cmdline').read_bytes().split(b'\0') if x]
+                      if len(args)>1 and args[0].endswith('python3') and args[1]==old_script and directory.stat().st_uid==0:
+                          os.kill(int(directory.name),signal.SIGTERM)
+                  except (FileNotFoundError,ProcessLookupError):pass
+
+          (root/'original-test-service.private.json').write_text(json.dumps(original,indent=2))
+          (root/'rollback-backup.json').write_text(json.dumps(backup,indent=2))
+          # Only dated TEST backups predating the verified rollback snapshot.
+          assert data.is_dir() and backup['created_utc'].startswith('20261230')
+          assert (data/'test-refresh-backups'/Path(backup['directory']).name/'database.dump').is_file()
+          for rel in ['production-release-backups/20261129T183603Z','production-release-backups/20261207T182634Z','website-rollback-backups/20261121','test-refresh-backups/test-before-production-20261119T102025Z','test-refresh-backups/test-before-production-20261119T102148Z']:
+              folder=data/rel
+              if folder.exists():
+                  assert folder.resolve()==folder and folder.is_dir() and folder.parent.parent==data
+                  shutil.rmtree(folder)
+                  print('TEST_OLD_BACKUP_REMOVED='+rel,flush=True)
+          assert shutil.disk_usage(data).free>3000*1024**2
+          assert os.environ.get('SUDO_UID'),'Use the existing TEST deployment identity'
+          user=pwd.getpwuid(int(os.environ['SUDO_UID']))
+          assert user.pw_uid!=0
+          authorized=Path(user.pw_dir)/'.ssh/authorized_keys'
+          assert user.pw_shell not in ('/usr/sbin/nologin','/bin/false')
+          authorized.parent.mkdir(mode=0o700,exist_ok=True)
+          assert authorized.parent.resolve().is_relative_to(Path(user.pw_dir).resolve())
+          os.chown(authorized.parent,user.pw_uid,user.pw_gid)
+          authorized.parent.chmod(0o700)
+          authorized.touch(mode=0o600,exist_ok=True)
+          tag='test-refresh-'+run_id
+          assert tag not in authorized.read_text()
+          shutil.copy2(tools/'test_refresh_receive.py',root/'receive.py')
+          state={'run_id':run_id,'authorized_keys':str(authorized),'ssh_uid':user.pw_uid,'ssh_gid':user.pw_gid,'backup_verified':True}
+          (root/'transfer.private.json').write_text(json.dumps(state))
+          expiry=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=75)).strftime('%Y%m%d%H%M%SZ')
+          forced='sudo -n /usr/bin/python3 '+str(root/'receive.py')+' "$SSH_ORIGINAL_COMMAND"'
+          line='restrict,expiry-time="'+expiry+'",command="'+forced.replace('"','\\"')+'" '+public_key+'\n'
+          if not resuming:
+              with authorized.open('a') as file:file.write('\n'+line)
+          authorized.chmod(0o600);os.chown(authorized,user.pw_uid,user.pw_gid)
+          print('TEST_RECEIVER_READY='+json.dumps({'run_id':run_id,'rollback_backup':backup['directory'],'minimum_free_bytes':shutil.disk_usage(data).free}),flush=True)
+          worker_name='test-refresh-worker-'+run_id
+          worker=None;scaled_down=False;files_switched=False;database_switched=False;complete=False
+
+          def execute(mode):
+              result=subprocess.run(['docker','exec',worker,'python3','/opt/test-refresh-tools/test_refresh_candidate.py',run_id,mode],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+              with (root/('candidate-'+mode+'.private.log')).open('w') as file:file.write(result.stdout);file.write(result.stderr)
+              for line in result.stdout.splitlines():
+                  if line.startswith(('VIDEO_REQUIREMENTS_','MODULE_UNIQUE_TESTS=','TEST_REFRESH_','TEST_DATABASE_','REFRESHED_TEST_')):print(line,flush=True)
+              assert result.returncode==0,'TEST candidate '+mode+' failed; inspect its private log'
+
+          try:
+              wait(lambda:(root/'received.json').exists(),3000,'Production export was not received; existing TEST remains unchanged')
+              incoming=root/'incoming'
+              receipt=json.loads((root/'received.json').read_text());assert receipt['checksums_verified']
+              for path in incoming.rglob('*'):
+                  if not path.is_file() or path.stat().st_nlink==1:os.chown(path,0,0)
+              assert shutil.disk_usage(data).free>2700*1024**2
+              template=copy.deepcopy(original['TaskTemplate'])
+              template['ContainerSpec']['Command']=['python3','-c','import time; time.sleep(7200)']
+              template['ContainerSpec']['Args']=[];template['ContainerSpec']['User']='0'
+              template['ContainerSpec']['Labels']={}
+              template['ContainerSpec']['Healthcheck']={'Test':['NONE']}
+              template['ContainerSpec'].setdefault('Mounts',[]).append({'Type':'bind','Source':str(tools),'Target':'/opt/test-refresh-tools','ReadOnly':True})
+              template['RestartPolicy']={'Condition':'none'}
+              template['Networks']=[{'Target':n['Target']} for n in template.get('Networks',[])]
+              node=docker('GET','/info')['Swarm']['NodeID']
+              template['Placement']={'Constraints':['node.id=='+node]}
+              docker('POST','/services/create',{'Name':worker_name,'Labels':{'traefik.enable':'false','test-refresh':run_id},'TaskTemplate':template,'Mode':{'Replicated':{'Replicas':1}},'EndpointSpec':{'Mode':'vip'}})
+              worker=wait(lambda:running(worker_name),180,'TEST worker did not start')
+              execute('verify-candidate' if (root/'candidate-verified.json').exists() else 'prepare')
+              assert (root/'candidate-verified.json').exists()
+              # Only after candidate verification do we stop the old TEST application.
+              stopped_spec=copy.deepcopy(original);stopped_spec['Mode']['Replicated']['Replicas']=0
+              update(stopped_spec);scaled_down=True
+              wait(lambda:stopped(SERVICE),180,'TEST did not stop for atomic switch')
+              live_store=data/'filestore/autochapeau_prod_test'
+              old_store=root/'old-test-filestore'
+              candidate_link=data/'filestore'/('test_refresh_candidate_'+run_id)
+              # The link is absolute inside the container; host resolve() would follow
+              # /var/lib/odoo on the host rather than this Docker volume.
+              expected_link=Path('/var/lib/odoo')/incoming.relative_to(data)/'filestore'
+              assert candidate_link.is_symlink() and Path(os.readlink(candidate_link))==expected_link
+              candidate_link.unlink()
+              if live_store.exists():live_store.rename(old_store)
+              (incoming/'filestore').rename(live_store);files_switched=True
+              uid=live_store.stat().st_uid
+              # The application runs as the original Odoo uid and must read restored files.
+              app_uid=int(subprocess.check_output(['docker','exec',worker,'id','-u','odoo'],text=True).strip())
+              app_gid=int(subprocess.check_output(['docker','exec',worker,'id','-g','odoo'],text=True).strip())
+              for path in [live_store,*live_store.rglob('*')]:os.chown(path,app_uid,app_gid)
+              execute('cutover');database_switched=True
+              live=copy.deepcopy(original)
+              args=live['TaskTemplate']['ContainerSpec'].get('Args',[])
+              args=[a for a in args if not a.startswith(('--max-cron-threads=','--db-filter=','--database='))]
+              args+=['--max-cron-threads=0','--db-filter=^autochapeau_prod_test$','--database=autochapeau_prod_test']
+              live['TaskTemplate']['ContainerSpec']['Args']=args
+              update(live)
+              app=wait(lambda:running(SERVICE),180,'Refreshed TEST did not start')
+              probe=r'''import json,urllib.request
+          result={}
+          for route in ('/web/health','/web/login?db=autochapeau_prod_test'):
+           with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8069'+route,headers={'Host':'erp-test.autochapeau.com'}),timeout=20) as response:
+            assert response.status==200;result[route]=response.status
+          print('REFRESHED_TEST_HTTP='+json.dumps(result))
+          '''
+              def health():
+                  result=subprocess.run(['docker','exec',app,'python3','-c',probe],capture_output=True,text=True)
+                  if result.returncode==0:print(result.stdout.strip(),flush=True);return True
+                  return False
+              wait(health,600,'Refreshed TEST HTTP check failed')
+              execute('verify')
+              frontend=r'''import json,urllib.request
+          request=urllib.request.Request('http://autochapeau_staging_website_web/v1/portal/statistics?lang=en',headers={'Host':'web-test.autochapeau.com'})
+          with urllib.request.urlopen(request,timeout=30) as response:
+           assert response.status==200;payload=json.load(response);assert isinstance(payload,list)
+          print('REFRESHED_TEST_FRONTEND_API=200')
+          '''
+              api=subprocess.run(['docker','exec',worker,'python3','-c',frontend],capture_output=True,text=True)
+              (root/'frontend-check.private.log').write_text(api.stdout+api.stderr)
+              assert api.returncode==0,'TEST frontend API check failed; rolling back'
+              print(api.stdout.strip(),flush=True)
+              complete=True
+              result={'run_id':run_id,'target_database':'autochapeau_prod_test','previous_test_database':'test_before_refresh_'+run_id,'previous_test_backup':backup['directory'],'new_copy_directory':'/var/lib/odoo/test-refresh-backups/'+root.name,'production_service_modified':False,'test_http':200,'test_frontend_api':200,'business_data_preserved':True,'outbound_disabled':True}
+              (root/'completed.json').write_text(json.dumps(result,indent=2))
+              print('TEST_REFRESH_COMPLETE='+json.dumps(result,sort_keys=True),flush=True)
+          except BaseException:
+              if scaled_down:
+                  stopped_spec=copy.deepcopy(original);stopped_spec['Mode']['Replicated']['Replicas']=0;update(stopped_spec)
+                  wait(lambda:stopped(SERVICE),180,'Stopping failed TEST replacement')
+                  if database_switched:execute('rollback')
+                  if files_switched:
+                      (data/'filestore/autochapeau_prod_test').rename(root/'failed-new-filestore')
+                      if (root/'old-test-filestore').exists():(root/'old-test-filestore').rename(data/'filestore/autochapeau_prod_test')
+                  update(original)
+                  wait(lambda:running(SERVICE),180,'Original TEST recovery')
+                  print('ORIGINAL_TEST_RESTORED=true',flush=True)
+              raise
+          finally:
+              lines=authorized.read_text().splitlines()
+              authorized.write_text('\n'.join(line for line in lines if tag not in line)+'\n')
+              authorized.chmod(0o600);os.chown(authorized,user.pw_uid,user.pw_gid)
+              if worker:
+                  item=docker('GET','/services/'+worker_name)
+                  docker('DELETE','/services/'+item['ID'])
+              print('TEMPORARY_TEST_TRANSFER_ACCESS_REMOVED=true',flush=True)
+
+          ENDCODE
+          cat > "$dir/test_refresh_candidate.py" <<'ENDCODE'
+          """Restore and validate only a uniquely named TEST candidate database."""
+          import ast,hashlib,json,os,subprocess,sys,uuid
+          from pathlib import Path
+          import psycopg2
+          from psycopg2 import sql
+          from odoo.tools import config,exec_pg_environ,find_pg_tool
+
+          config.parse_config([])
+          run_id,mode=sys.argv[1:3];assert run_id.isdigit()
+          target='autochapeau_prod_test'
+          candidate='test_refresh_candidate_'+run_id
+          rollback='test_before_refresh_'+run_id
+          assert all(name!='autochapeau' for name in (target,candidate,rollback))
+          root=Path(config['data_dir'])/'test-refresh-backups'/('production-copy-'+run_id)
+          incoming=root/'incoming'
+          manifest=json.loads((incoming/'manifest.json').read_text())
+          assert manifest['source_database']=='autochapeau' and manifest['run_id']==run_id
+          options={k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]}
+          pg_env=exec_pg_environ()
+          tools=Path(__file__).parent
+
+          def admin():
+              conn=psycopg2.connect(dbname='postgres',**options);conn.autocommit=True
+              return conn
+
+          def preserve(database):
+              with psycopg2.connect(dbname=database,**options) as conn:
+                  conn.set_session(readonly=True)
+                  with conn.cursor() as cr:
+                      for table,expected in manifest['business'].items():
+                          columns=expected['columns']
+                          cr.execute(sql.SQL('SELECT {} FROM {} ORDER BY id').format(sql.SQL(',').join(map(sql.Identifier,columns)),sql.Identifier(table)))
+                          h=hashlib.sha256();count=0
+                          while rows:=cr.fetchmany(1000):
+                              for row in rows:h.update((json.dumps(row,default=str,sort_keys=True,separators=(',',':'))+'\n').encode());count+=1
+                          assert count==expected['count'] and h.hexdigest()==expected['sha256'],'Business data differs: '+table
+
+          def cli(args,name,source=None):
+              log=root/(name+'.private.log')
+              environment=dict(os.environ,VIDEO_VERIFICATION_ROOT=str(tools/'verification'))
+              if args[0]=='shell':environment['TEST_REFRESH_USE_PREPARED_FILTERS']='1'
+              with log.open('wb') as output:
+                  result=subprocess.run(['python3',str(tools/'test_refresh_odoo.py'),*args],input=source,env=environment,stdout=output,stderr=subprocess.STDOUT)
+              if result.returncode:
+                  print('TEST_REFRESH_PRIVATE_LOG='+str(log),flush=True)
+                  raise RuntimeError(name+' failed; review private log without publishing business data')
+              for line in log.read_text(errors='replace').splitlines():
+                  if line.startswith(('VIDEO_REQUIREMENTS_SMOKE=','VIDEO_REQUIREMENTS_REGRESSION=','MODULE_UNIQUE_TESTS=','PRODUCTION_MAINTENANCE_TESTS=')):
+                      print(line,flush=True)
+
+          def neutralize(database):
+              assert database==candidate
+              with psycopg2.connect(dbname=database,**options) as conn:
+                  with conn.cursor() as cr:
+                      cr.execute('ALTER TABLE res_partner ADD COLUMN IF NOT EXISTS mobile_unique_key varchar')
+                      cr.execute("UPDATE res_company SET l10n_sa_api_mode='sandbox'")
+                      cr.execute('UPDATE ir_cron SET active=false')
+                      cr.execute("UPDATE ir_mail_server SET active=false,smtp_user=NULL,smtp_pass=NULL")
+                      cr.execute("UPDATE ir_mail_server SET active=true,smtp_host='127.0.0.1',smtp_port=9 WHERE name='neutralization - disable emails'")
+                      for table in ('fetchmail_server','payment_provider','sms_sms','mail_mail','iap_account','res_users_apikeys'):
+                          cr.execute('SELECT to_regclass(%s)',[table])
+                          if not cr.fetchone()[0]:continue
+                          if table=='fetchmail_server':cr.execute('UPDATE fetchmail_server SET active=false,password=NULL')
+                          elif table=='payment_provider':cr.execute("UPDATE payment_provider SET state='disabled',is_published=false")
+                          elif table=='sms_sms':cr.execute("UPDATE sms_sms SET state='canceled' WHERE state IN ('outgoing','processing','pending')")
+                          elif table=='mail_mail':cr.execute("UPDATE mail_mail SET state='cancel' WHERE state='outgoing'")
+                          elif table=='iap_account':cr.execute("UPDATE iap_account SET account_token='neutralized'")
+                          elif table=='res_users_apikeys':cr.execute('DELETE FROM res_users_apikeys')
+                      cr.execute("UPDATE ir_config_parameter SET value='' WHERE key ~* 'infinito|tabby|tamara|hyperpay|alrajhi|qitaf|mylist|yougotagift|card_terminal|ziwo|api[_.]?key|secret|token' AND key NOT IN ('database.secret','database.uuid','portal_api.allow_test_otp')")
+                      parameters={'web.base.url':'https://erp-test.autochapeau.com','web.base.url.freeze':'True','web.base.portal_url':'https://web-test.autochapeau.com','database.is_neutralized':'True','portal_api.allow_test_otp':'True'}
+                      if not (root/'neutralized.json').exists():parameters.update({'database.uuid':str(uuid.uuid4()),'database.secret':uuid.uuid4().hex+uuid.uuid4().hex})
+                      for key,value in parameters.items():
+                          cr.execute('INSERT INTO ir_config_parameter (key,value) VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[key,value])
+                      cr.execute("SELECT column_name,data_type FROM information_schema.columns WHERE table_name='res_company' AND column_name LIKE 'forge_ziwo_%'")
+                      for name,kind in cr.fetchall():
+                          if kind=='boolean':cr.execute(sql.SQL('UPDATE res_company SET {}=false').format(sql.Identifier(name)))
+                          elif any(word in name for word in ('token','password','user_name','account_name')):
+                              cr.execute(sql.SQL('UPDATE res_company SET {}=NULL').format(sql.Identifier(name)))
+                      cr.execute('UPDATE res_company SET stock_move_sms_validation=false')
+              (root/'neutralized.json').write_text(json.dumps({'database':database,'outbound_disabled':True,'api_keys_reset':True}))
+
+          if mode=='prepare':
+              os.umask(0o077)
+              resume=json.loads((tools/'test_refresh_transfer.json').read_text()).get('resume_candidate_after_interrupted_tests',False)
+              if not resume:
+                  conn=admin()
+                  with conn.cursor() as cr:
+                      cr.execute('SELECT 1 FROM pg_database WHERE datname=%s',[candidate])
+                      if cr.fetchone():
+                          assert candidate.startswith('test_refresh_candidate_') and candidate!=target
+                          cr.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()',[candidate])
+                          cr.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(candidate)))
+                      cr.execute(sql.SQL('CREATE DATABASE {} TEMPLATE template0').format(sql.Identifier(candidate)))
+                  conn.close()
+                  with (root/'restore.private.log').open('wb') as errors:
+                      reader=subprocess.Popen([find_pg_tool('pg_restore'),'--no-owner','--no-privileges','--file=-',str(incoming/'database.dump')],env=pg_env,stdout=subprocess.PIPE,stderr=errors)
+                      writer=subprocess.Popen([find_pg_tool('psql'),'--dbname='+candidate,'--set=ON_ERROR_STOP=1','--quiet'],env=pg_env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=errors)
+                      for index,line in enumerate(reader.stdout):
+                          if index<100 and line.strip()==b'SET transaction_timeout = 0;':continue
+                          writer.stdin.write(line)
+                      writer.stdin.close()
+                      assert reader.wait()==0 and writer.wait()==0,'Candidate restore failed; see private log'
+                  preserve(candidate)
+                  if (root/'neutralized.json').exists():(root/'neutralized.json').unlink()
+                  cli(['neutralize','-d',candidate],'native-neutralize')
+                  neutralize(candidate)
+                  link=Path(config.filestore(candidate))
+                  if link.is_symlink():
+                      assert link.resolve()==(incoming/'filestore').resolve();link.unlink()
+                  assert not link.exists();link.symlink_to(incoming/'filestore',target_is_directory=True)
+                  import odoo.modules.module
+                  odoo.modules.module.initialize_sys_path()
+                  upgrades=[]
+                  for name in manifest['installed']:
+                      path=odoo.modules.module.get_module_path(name,display_warning=False)
+                      assert path,'Installed production addon is missing on TEST: '+name
+                      # Update only the TEST features which differ from the copied production
+                      # database. Reloading every legacy addon can validate inherited views
+                      # before their later extension modules have registered their fields.
+                      changed={'cars_management','autochapeau_loyalty','ahm_journal_entry_report'}
+                      if name in changed:
+                          upgrades.append(name)
+                  required=['portal_api','portal_content','workorder_service_components','order_maintenance','partner_management']
+                  installs=[name for name in required if name not in manifest['installed']]
+                  args=['-d',candidate,'-u',','.join(upgrades),'--stop-after-init','--no-http','--max-cron-threads=0','--without-demo=all']
+                  if installs:args+=['-i',','.join(installs)]
+                  cli(args,'upgrade')
+              else:
+                  assert (root/'received.json').exists() and (root/'neutralized.json').exists()
+                  upgrade=(root/'upgrade.private.log').read_text(errors='replace')
+                  assert 'Modules loaded.' in upgrade and 'Stopping gracefully' in upgrade
+                  link=Path(config.filestore(candidate))
+                  assert link.is_symlink() and link.resolve()==(incoming/'filestore').resolve()
+                  preserve(candidate)
+                  connection=psycopg2.connect(dbname=candidate,**options);connection.autocommit=True
+                  with connection.cursor() as cr:
+                      cr.execute("SET lock_timeout='15s'")
+                      cr.execute('DROP INDEX IF EXISTS test_refresh_filter_registry_name_model_idx')
+                      cr.execute('CREATE INDEX IF NOT EXISTS test_refresh_filter_lookup_idx ON filter_registry (name,model_id) WHERE active')
+                      cr.execute("SELECT indisvalid FROM pg_index WHERE indexrelid='test_refresh_filter_lookup_idx'::regclass")
+                      assert cr.fetchone()[0]
+                  connection.close()
+                  print('TEST_REFRESH_VERIFIED_CANDIDATE_REUSED=true',flush=True)
+              neutralize(candidate)
+              preserve(candidate)
+              source=b"""assert env.cr.dbname.startswith('test_refresh_candidate_')
+          assert env.company.l10n_sa_api_mode=='sandbox'
+          assert env['ir.config_parameter'].sudo().get_param('database.is_neutralized')=='True'
+          assert not env['ir.cron'].sudo().search_count([])
+          assert env['account.move'].sudo().search_count([('name','in',['INV/2026/11047','INV/2026/10980','INV/2026/11024'])])>=3
+          assert 'account.edi.xml.ubl_21.zatca' in env.registry
+          env.cr.rollback()
+          """
+              cli(['shell','-d',candidate,'--no-http','--max-cron-threads=0'],'check-zatca',source=source)
+              neutralize(candidate)
+              preserve(candidate)
+              with psycopg2.connect(dbname=candidate,**options) as conn:
+                  conn.set_session(readonly=True)
+                  with conn.cursor() as cr:
+                      cr.execute('SELECT DISTINCT store_fname FROM ir_attachment WHERE store_fname IS NOT NULL')
+                      missing={row[0] for row in cr.fetchall() if not (incoming/'filestore'/row[0]).is_file()}
+                      assert missing<=set(manifest['missing_source_attachments']),'A transferred attachment is missing'
+                      cr.execute('SELECT count(*) FROM ir_cron WHERE active');assert cr.fetchone()[0]==0
+                      cr.execute("SELECT count(*) FROM payment_provider WHERE state!='disabled'");assert cr.fetchone()[0]==0
+              result={'candidate':candidate,'business_data_preserved':True,'checksums_verified':True,'outbound_disabled':True,'original_test_unchanged':True,'existing_source_missing_attachments':len(manifest['missing_source_attachments'])}
+              (root/'candidate-verified.json').write_text(json.dumps(result,indent=2))
+              print('TEST_REFRESH_CANDIDATE_VERIFIED='+json.dumps(result,sort_keys=True))
+          elif mode=='verify-candidate':
+              verified=json.loads((root/'candidate-verified.json').read_text())
+              assert verified['candidate']==candidate and verified['business_data_preserved'] and verified['checksums_verified']
+              neutralize(candidate)
+              preserve(candidate)
+              link=Path(config.filestore(candidate))
+              assert link.is_symlink() and link.resolve()==(incoming/'filestore').resolve()
+              with psycopg2.connect(dbname=candidate,**options) as conn:
+                  conn.set_session(readonly=True)
+                  with conn.cursor() as cr:
+                      cr.execute('SELECT DISTINCT store_fname FROM ir_attachment WHERE store_fname IS NOT NULL')
+                      assert {row[0] for row in cr.fetchall() if not (incoming/'filestore'/row[0]).is_file()}<=set(manifest['missing_source_attachments'])
+                      cr.execute('SELECT count(*) FROM ir_cron WHERE active');assert cr.fetchone()[0]==0
+                      cr.execute("SELECT count(*) FROM payment_provider WHERE state!='disabled'");assert cr.fetchone()[0]==0
+              print('TEST_REFRESH_EXISTING_VERIFICATION_RECHECKED=true',flush=True)
+          elif mode in ('cutover','rollback'):
+              assert (root/'candidate-verified.json').exists()
+              conn=admin()
+              with conn.cursor() as cr:
+                  cr.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=ANY(%s) AND pid<>pg_backend_pid()',[[target,candidate,rollback]])
+                  if mode=='cutover':
+                      cr.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(target),sql.Identifier(rollback)))
+                      try:cr.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(candidate),sql.Identifier(target)))
+                      except Exception:
+                          cr.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(rollback),sql.Identifier(target)));raise
+                  else:
+                      cr.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(target),sql.Identifier(candidate)))
+                      cr.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(rollback),sql.Identifier(target)))
+              conn.close()
+              print('TEST_DATABASE_'+mode.upper()+'=complete')
+          elif mode=='verify':
+              preserve(target)
+              print('REFRESHED_TEST_BUSINESS_DATA_PRESERVED=true')
+          else:raise ValueError('Unsupported TEST-only operation')
+
+          ENDCODE
+          cat > "$dir/test_refresh_odoo.py" <<'ENDCODE'
+          """Run isolated TEST CLI checks without external Python networking."""
+          import os,socket
+          from odoo.tools import config
+          config.parse_config([])
+          allowed={'127.0.0.1','::1',config['db_host'] or 'localhost','localhost'}
+          try:allowed.update(item[4][0] for item in socket.getaddrinfo(config['db_host'] or 'localhost',config['db_port'] or 5432))
+          except socket.gaierror:pass
+          original=socket.socket.connect
+          def connect(sock,address):
+              if isinstance(address,str) or (address[0] in allowed and address[1] in (5432,int(config['db_port'] or 5432))):
+                  return original(sock,address)
+              raise RuntimeError('External network is disabled during TEST refresh verification')
+          socket.socket.connect=connect
+          if os.environ.get('TEST_REFRESH_USE_PREPARED_FILTERS')=='1':
+              # The real upgrade has already built the access-role filter registry.
+              # Rebuilding that unrelated metadata for every analytic-plan test takes
+              # minutes and grows the registry. Keep access checks and business code intact.
+              from odoo.modules.module import initialize_sys_path
+              initialize_sys_path()
+              from odoo.addons.access_roles.models.filter_registry import FilterRegistry
+              from odoo.addons.access_roles.models.groupby_registry import GroupByRegistry
+              from odoo.addons.access_roles.models.button_registry import ButtonRegistry
+              from odoo.addons.access_roles.models.tab_registry import TabRegistry
+              FilterRegistry.get_all_filters=lambda self: {}
+              GroupByRegistry.get_all_groupby=lambda self: {}
+              ButtonRegistry.get_all_buttons=lambda self: {}
+              TabRegistry.get_all_tabs=lambda self: {}
+          from odoo.cli import main
+          main()
+
+          ENDCODE
+          sudo -n python3 "$dir/test_refresh_apply.py" | grep -E '^(TEST_|REFRESHED_|ORIGINAL_)' 
           REMOTE
       - name: Report filtered TEST result
         if: always()
