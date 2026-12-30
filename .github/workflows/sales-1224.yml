@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: odoo-test-deployment
+  group: inspect-staging-refresh
   cancel-in-progress: false
 jobs:
   read:
@@ -15,12 +15,14 @@ jobs:
     steps:
       - name: Check staging Odoo only
         env:
+          GH_TOKEN: ${{ github.token }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52726276235" --jq '[.id,.status,.run_attempt,.conclusion]|@tsv'
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
@@ -31,218 +33,22 @@ jobs:
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          test "$(git rev-parse HEAD)" = d52143aaf763275044636d2524ed2738690a02ec
-          sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 -c 'import os
+          sudo -n docker exec -i "$cid" python3 - <<'PY'
           from odoo.tools import config
+          import psycopg2
           config.parse_config([])
-          if os.environ.get('"'"'TEST_REFRESH_USE_PREPARED_FILTERS'"'"')=='"'"'1'"'"':
-              # The real upgrade has already built the access-role filter registry.
-              # Rebuilding that unrelated metadata for every analytic-plan test takes
-              # minutes and grows the registry. Keep access checks and business code intact.
-              from odoo.modules.module import initialize_sys_path
-              initialize_sys_path()
-              from odoo.addons.access_roles.models.filter_registry import FilterRegistry
-              from odoo.addons.access_roles.models.groupby_registry import GroupByRegistry
-              from odoo.addons.access_roles.models.button_registry import ButtonRegistry
-              from odoo.addons.access_roles.models.tab_registry import TabRegistry
-              FilterRegistry.get_all_filters=lambda self: {}
-              GroupByRegistry.get_all_groupby=lambda self: {}
-              ButtonRegistry.get_all_buttons=lambda self: {}
-              TabRegistry.get_all_tabs=lambda self: {}
-          from odoo.cli import main
-          main()
-          ' shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |AssertionError|ValueError: Unexpected node|[a-zA-Z.]+Error:)' | cut -c1-170
-          from base64 import b64decode
-          from decimal import Decimal as D
-          from lxml import etree
-          import re
-          assert env.cr.dbname=='autochapeau_prod_test'
-          assert env.company.l10n_sa_api_mode=='sandbox'
-          assert env['ir.config_parameter'].sudo().get_param('database.is_neutralized')=='True'
-          print('QA active cron',env['ir.cron'].sudo().search_count([]))
-          version=env['ir.module.module'].search([('name','=','sa_edi_seller_name')]).latest_version
-          print('QA version',version)
-          assert version=='17.0.1.0.2'
-          E=env(user=280,context=dict(lang='ar_001',allowed_company_ids=[1],tz='Asia/Riyadh',mail_notify_force_send=False))
-          assert not E.su
-          f=E.ref('l10n_sa_edi.edi_sa_zatca')
-          def check_xml(root,inv):
-              ns={k:v for k,v in root.nsmap.items() if k}
-              def value(path,x=root):return D(x.xpath(path+'/text()',namespaces=ns)[0])
-              assert value('./cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount')==D(str(inv.amount_total)).quantize(D("0.01"))
-              assert value('./cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount')==D(str(inv.amount_untaxed)).quantize(D("0.01"))
-              assert value('./cac:TaxTotal/cbc:TaxAmount')==D(str(inv.amount_tax)).quantize(D("0.01"))
-              amounts=[]
-              for line in root.xpath('./cac:InvoiceLine',namespaces=ns):
-                  qty=value('./cbc:InvoicedQuantity',line)
-                  unit=value('./cac:Price/cbc:PriceAmount',line)
-                  net=value('./cbc:LineExtensionAmount',line)
-                  disc=D('0')
-                  for al in line.xpath('./cac:AllowanceCharge[cbc:ChargeIndicator="false"]',namespaces=ns):
-                      assert not al.xpath('./cbc:MultiplierFactorNumeric|./cbc:BaseAmount',namespaces=ns)
-                      disc+=value('./cbc:Amount',al)
-                  assert abs(unit*qty-disc-net)<=D('.005001'),(unit,qty,disc,net)
-                  amounts.append((str(unit),str(disc),str(net)))
-              for p in root.xpath('//cac:AllowanceCharge/cbc:MultiplierFactorNumeric/text()',namespaces=ns):
-                  assert re.fullmatch(r'[0-9]+(?:[.][0-9]{1,2})?',p)
-              assert any(D(row[1])>0 for row in amounts)
-              print('QA XML',inv.name,amounts,inv.amount_untaxed,inv.amount_tax,inv.amount_total)
-              tel=root.xpath('//cac:AccountingCustomerParty//cbc:Telephone/text()',namespaces=ns)
-              print('QA phone',inv.name,('valid' if re.fullmatch(r'[+0][0-9]{4,15}',tel[0]) else 'invalid') if tel else 'absent')
-          for num,total in [('11047',8500),('10980',905),('11024',None),('10966',5000)]:
-              inv=E['account.move'].search([('name','=','INV/2026/'+num),('company_id','=',1),('move_type','=','out_invoice')])
-              inv.ensure_one()
-              print('QA reading',num,inv.state,inv.amount_total)
-              assert inv.state=='posted' and (total is None or inv.amount_total==total)
-              with env.cr.savepoint():
-                  xml=inv.env.ref('l10n_sa_edi.edi_sa_zatca')._l10n_sa_generate_zatca_template(inv)
-                  assert not isinstance(xml,dict),'XML generation failed'
-                  check_xml(etree.fromstring(xml),inv)
-          env.cr.rollback()
-          print('QA verified')
-
-
-          for number,expected_total in [('10980',905),('11024',2930),('10966',5000),('3000',3000)]:
-              print('QA sandbox case',number)
-              import uuid, requests, re
-              from base64 import b64encode
-              from types import SimpleNamespace
-              from datetime import datetime,timezone
-
-              inv=E['account.move'].search([('name','=','INV/2026/11047'),('company_id','=',1),('move_type','=','out_invoice')])
-              assert inv._l10n_sa_is_simplified() and inv.amount_total==8500
-              tree=etree.fromstring(f._l10n_sa_generate_zatca_template(inv))
-
-              model=inv
-              if number=='3000':
-                  from odoo import Command
-                  tax=env['account.tax'].search([('type_tax_use','=','sale'),('company_id','=',1),('price_include','=',False),('amount','=',15)],limit=1)
-                  source=inv.sudo().copy()
-                  source.invoice_line_ids.write(dict(price_unit=2800,quantity=1,discount_type='amount',discount_amount=191.304,discount=191.304*100/2800,tax_ids=[Command.set(tax.ids)]))
-                  source=source.with_env(E)
-                  assert source.amount_total==3000
-                  source.action_post()
-                  assert source.state=='posted' and source.amount_total==3000
-              else:
-                  source=E['account.move'].search([('name','=','INV/2026/'+number),('company_id','=',1),('move_type','=','out_invoice')])
-              financial=etree.fromstring(f._l10n_sa_generate_zatca_template(source))
-              check_xml(financial,source)
-              expected=SimpleNamespace(name=number,amount_total=source.amount_total,amount_tax=source.amount_tax,amount_untaxed=source.amount_untaxed)
-              assert source.amount_total==expected_total
-              for container in (tree,financial):
-                  for ch in list(container):
-                      monetary=etree.QName(ch).localname in ('TaxTotal','LegalMonetaryTotal','InvoiceLine')
-                      if container is tree and monetary:container.remove(ch)
-                      if container is financial and monetary:tree.append(ch)
-              check_xml(tree,expected)
-
-              env.cr.rollback()
-              # Preserve the financial nodes generated by TEST. Use only synthetic identities and references.
-              ns={k:v for k,v in tree.nsmap.items() if k}
-              def tag(n):return etree.QName(n).localname
-              for child in list(tree):
-                  if tag(child) not in ('UBLExtensions','ProfileID','ID','UUID','IssueDate','IssueTime','InvoiceTypeCode','DocumentCurrencyCode','TaxCurrencyCode','AdditionalDocumentReference','Signature','AccountingSupplierParty','AccountingCustomerParty','Delivery','PaymentMeans','TaxTotal','LegalMonetaryTotal','InvoiceLine'):
-                      tree.remove(child)
-                  if tag(child)=='AdditionalDocumentReference' and child[0].text not in ('ICV','PIH','QR'):
-                      tree.remove(child)
-              def one(path):
-                  n,=tree.xpath(path,namespaces=ns)
-                  return n
-              def put(parent,name,text=None,**kw):
-                  a,b=name.split(':')
-                  el=etree.SubElement(parent,'{'+ns[a]+'}'+b,**kw)
-                  if text is not None:el.text=text
-                  return el
-              def clear(el):
-                  for ch in list(el):el.remove(ch)
-                  el.text=None
-              uid=str(uuid.uuid4())
-              one('./cbc:ID').text='TEST-'+uid[:8]
-              one('./cbc:UUID').text=uid
-              one('./cac:AdditionalDocumentReference[cbc:ID="ICV"]/cbc:UUID').text='1'
-              one('./cac:AdditionalDocumentReference[cbc:ID="PIH"]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject').text='NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='
-              for ref in tree.xpath('./cac:PaymentMeans',namespaces=ns):
-                  clear(ref)
-                  put(ref,'cbc:PaymentMeansCode','10')
-              for ref in tree.xpath('./cac:Delivery',namespaces=ns):
-                  clear(ref)
-                  put(ref,'cbc:ActualDeliveryDate',one('./cbc:IssueDate').text)
-              vat='311111111111113'
-              seller='SA Company Test'
-              sup=one('./cac:AccountingSupplierParty')
-              clear(sup)
-              party=put(sup,'cac:Party')
-              put(put(party,'cac:PartyIdentification'),'cbc:ID','1010010000',schemeID='CRN')
-              address=put(party,'cac:PostalAddress')
-              for k,v in [('StreetName','King Fahd Road'),('BuildingNumber','1234'),('CitySubdivisionName','Al Olaya'),('CityName','Riyadh'),('PostalZone','12345')]:
-                  put(address,'cbc:'+k,v)
-              put(put(address,'cac:Country'),'cbc:IdentificationCode','SA')
-              tax=put(party,'cac:PartyTaxScheme')
-              put(tax,'cbc:CompanyID',vat)
-              put(put(tax,'cac:TaxScheme'),'cbc:ID','VAT')
-              put(put(party,'cac:PartyLegalEntity'),'cbc:RegistrationName',seller)
-              customer=one('./cac:AccountingCustomerParty')
-              clear(customer)
-              put(put(put(customer,'cac:Party'),'cac:PartyLegalEntity'),'cbc:RegistrationName','QA Customer')
-
-              for idx,line in enumerate(tree.xpath('./cac:InvoiceLine',namespaces=ns),1):
-                  for child in list(line):
-                      if tag(child) not in ('ID','InvoicedQuantity','LineExtensionAmount','AllowanceCharge','TaxTotal','Item','Price'):line.remove(child)
-                  line.find('cbc:ID',ns).text=str(idx)
-                  item=line.find('cac:Item',ns)
-                  for child in list(item):
-                      if tag(child) not in ('Name','ClassifiedTaxCategory'):item.remove(child)
-                  item.find('cbc:Name',ns).text='Vehicle protection service'
-              for reason in tree.xpath('//cbc:AllowanceChargeReason',namespaces=ns):reason.text='Discount'
-              one('./cac:AdditionalDocumentReference[cbc:ID="QR"]/cac:Attachment/cbc:EmbeddedDocumentBinaryObject').text='N/A'
-              unexpected=[]
-              for el in tree.iter():
-                  if not isinstance(el.tag,str) or not (el.text or '').strip(): continue
-                  if el.xpath('ancestor::*[local-name()="UBLExtensions"]'): continue
-                  value=el.text.strip()
-                  if value not in {'TEST-'+uid[:8],uid,'reporting:1.0','SAR','ICV','PIH','QR','N/A','urn:oasis:names:specification:ubl:signature:Invoice','urn:oasis:names:specification:ubl:dsig:enveloped:xades','King Fahd Road','Al Olaya','Riyadh','SA','VAT',seller,'QA Customer','Vehicle protection service','Discount','false','S','NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='} and not re.fullmatch(r'[0-9:.\-]+',value):
-                      unexpected.append(tag(el))
-              if unexpected: raise ValueError('Unexpected node '+','.join(unexpected))
-              print('QA identities replaced, transaction rolled back')
-              co=SimpleNamespace(vat=vat,display_name=seller,l10n_sa_private_key=env['res.company']._l10n_sa_generate_private_key())
-              co.sudo=lambda:co
-              values=dict(country_name='SA',org_unit_name='3111111111',org_name=seller,common_name='QA-Sandbox',org_id=vat,state_name='Riyadh',locality_name='Riyadh',egs_serial='1-Odoo|2-17|3-'+uid,org_uid=vat,invoice_type='1100',location='King Fahd Road',industry='Services',cert_tmp=b'\x13\x15PREZATCA-Code-Signing')
-              j=SimpleNamespace(company_id=co,ensure_one=lambda:None,_l10n_sa_get_csr_vals=lambda:{k:{'value':v,'name':k} for k,v in values.items()})
-              J=type(env['account.journal'])
-              j._l10n_sa_validate_csr_vals=lambda:J._l10n_sa_validate_csr_vals(j)
-              csr=J._l10n_sa_get_csr_str(j)
-              def api(path,body,auth=None):
-                  assert path in ('compliance','compliance/invoices')
-                  headers={'Accept-Version':'V2','Accept-Language':'en','Content-Type':'application/json'}
-                  if auth:
-                      headers['Authorization']='Basic '+b64encode((auth['binarySecurityToken']+':'+auth['secret']).encode()).decode()
-                      headers['Clearance-Status']='1'
-                  else:headers['OTP']='123345'
-                  response=requests.post('https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal/'+path,headers=headers,json=body,timeout=35,allow_redirects=False)
-                  print('QA SANDBOX',path,response.status_code)
-                  result=response.json()
-                  validation=result.get('validationResults',{})
-                  print('QA RESPONSE',validation.get('status'),result.get('reportingStatus'),[e.get('code') for e in validation.get('errorMessages',[])],[e.get('code') for e in validation.get('warningMessages',[])])
-                  if not response.ok:print('QA error categories',list(result.keys())[:8])
-                  assert response.status_code in (200,202) and not validation.get('errorMessages')
-                  return result
-              def send(auth,path):
-                  cert=auth['binarySecurityToken']
-                  unsigned=etree.tostring(tree)
-                  h=env['account.edi.xml.ubl_21.zatca']._l10n_sa_generate_invoice_xml_hash(unsigned).decode()
-                  sig=f._l10n_sa_get_digital_signature(co,h).decode()
-                  root=etree.fromstring(f._l10n_sa_sign_xml(unsigned,cert,sig))
-                  qr=b64encode(inv._l10n_sa_get_qr_code(co,unsigned,b64decode(cert),sig,True)).decode()
-                  root.xpath('//*[local-name()="ID"][text()="QR"]/following-sibling::*/*')[0].text=qr
-                  check_xml(root,expected)
-                  digest=root.xpath('//*[@Id="invoiceSignedData"]/*[local-name()="DigestValue"]')[0].text
-                  return api(path,dict(invoiceHash=digest,uuid=uid,invoice=b64encode(etree.tostring(root)).decode()),auth)
-              cc=api('compliance',{'csr':csr})
-              validated=send(cc,'compliance/invoices')
-              assert validated.get('validationResults',{}).get('status') in ('PASS','WARNING')
-              print('QA SANDBOX COMPLIANCE SUCCESS')
-
-
-
+          conn=psycopg2.connect(dbname='autochapeau_prod_test',**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
+          conn.set_session(readonly=True)
+          c=conn.cursor()
+          c.execute("select state,now()-xact_start,wait_event,pg_blocking_pids(pid),query ilike '%registry%' from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and xact_start is not null limit 8")
+          print('TEST_PG',c.fetchall())
+          c.execute("select latest_version,state from ir_module_module where name='sa_edi_seller_name'")
+          print('TEST_VERSION',c.fetchall())
+          for sql in ["select distinct l10n_sa_api_mode from res_company","select count(*) from ir_cron where active","select count(*) from ir_module_module where state in ('to upgrade','to install','to remove')" ]:
+           c.execute(sql)
+           print('TEST_DB',c.fetchall())
           PY
+
           REMOTE
+
+
