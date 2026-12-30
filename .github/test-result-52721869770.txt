@@ -1,0 +1,13 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   22G  6.9G  76% /var/lib/odoo
+TEST_ROLLBACK_BACKUP_VERIFIED={"counts": {"account_move": 56428, "account_move_line": 141953, "car_work_order": 2674, "car_workorder_product": 4842, "car_workorder_service": 4901, "ir_attachment": 74911, "res_partner": 52435, "stock_move": 4048, "stock_quant": 67}, "created_utc": "20261230T093212Z", "database": "autochapeau_prod_test", "database_dump_bytes": 104737494, "directory": "/var/lib/odoo/test-refresh-backups/test-before-production-20261230T093212Z", "filestore_file_count": 38039, "filestore_manifest_bytes": 4724533, "filestore_source_bytes": 2986358814, "scratch_restore_verified": true, "sha256": {"database.dump": "f17046be312e49c4865f7de88c2df1a22267df11e14ed8544fec6a433b64d226", "filestore-manifest.json": "b62fd251253b8a6b3cb7c503d4389b364c47ad0a11789f85d71b56a1fae3c1fa"}}
+TEST_DOCKER_DISK_USAGE
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          10        10        3.951GB   1.122GB (28%)
+Containers      31        6         8.45MB    2.472MB (29%)
+Local Volumes   16        2         9.398GB   384.8MB (4%)
+Build Cache     0         0         0B        0B
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   23G  5.9G  80% /
+run=52721869770 result=success
