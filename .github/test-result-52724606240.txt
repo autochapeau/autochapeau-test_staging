@@ -1,0 +1,9 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+TEST_REFRESH_CANDIDATE_VERIFIED={"business_data_preserved": true, "candidate": "test_refresh_candidate_52708090207", "checksums_verified": true, "existing_source_missing_attachments": 0, "original_test_unchanged": true, "outbound_disabled": true}
+TEST_DATABASE_CUTOVER=complete
+REFRESHED_TEST_HTTP={"/web/health": 200, "/web/login?db=autochapeau_prod_test": 200}
+REFRESHED_TEST_BUSINESS_DATA_PRESERVED=true
+REFRESHED_TEST_FRONTEND_API=200
+TEST_REFRESH_COMPLETE={"business_data_preserved": true, "new_copy_directory": "/var/lib/odoo/test-refresh-backups/production-copy-52708090207", "outbound_disabled": true, "previous_test_backup": "/var/lib/odoo/test-refresh-backups/test-before-production-20261230T093212Z", "previous_test_database": "test_before_refresh_52708090207", "production_service_modified": false, "run_id": "52708090207", "target_database": "autochapeau_prod_test", "test_frontend_api": 200, "test_http": 200}
+TEST_WORKER_REMOVED=true
+run=52724606240 result=success
