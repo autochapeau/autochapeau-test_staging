@@ -31,21 +31,8 @@ jobs:
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          sudo -n docker ps --format '{{.Image}}'|cut -d/ -f3-|cut -c1-60
-          sudo -n docker exec -u 0 "$cid" du -sh /var/lib/odoo/filestore/autochapeau_prod_test
-          sudo -n docker exec -i "$cid" python3 - <<'PY'
-          from odoo.tools import config
-          import psycopg2
-          config.parse_config([])
-          conn=psycopg2.connect(dbname='autochapeau_prod_test',**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
-          conn.set_session(readonly=True)
-          c=conn.cursor()
-          c.execute("select count(distinct store_fname),sum(file_size) from ir_attachment")
-          print('attachments',c.fetchall())
-          PY
-          sudo -n docker exec -u 0 "$cid" bash -c 'du -sh /var/lib/odoo/filestore/* |head -10'
-          sudo -n docker ps --format '{{.Image}}'|grep -i postgres || true
-          sudo -n docker image ls --filter dangling=true -q|wc -l
+          sudo -n docker exec "$cid" df -h /var/lib/odoo
+          sudo -n docker exec "$cid" python3 -c 'import shutil;print("free_bytes",shutil.disk_usage("/var/lib/odoo").free)'
 
           REMOTE
       - name: Report filtered TEST result
