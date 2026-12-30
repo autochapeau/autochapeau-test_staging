@@ -22,7 +22,7 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=8&ts=1798624250584" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=8&ts=1798624378179" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
