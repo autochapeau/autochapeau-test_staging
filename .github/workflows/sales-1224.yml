@@ -4,9 +4,9 @@ on:
     branches: [codex/sales-1224-verify]
 permissions:
   contents: write
-  actions: read
+  actions: write
 concurrency:
-  group: odoo-test-deployment
+  group: check-edi-deploy
   cancel-in-progress: false
 jobs:
   read:
@@ -15,22 +15,37 @@ jobs:
     steps:
       - name: Check staging Odoo only
         env:
+          GH_TOKEN: ${{ github.token }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = d52143aaf763275044636d2524ed2738690a02ec
+          test "$(gh api "$repo/actions/runs/52726276235" --jq .conclusion)" = failure
+          gh api -X POST "$repo/actions/runs/52726276235/rerun"
+          sleep 15
+          for i in {1..240}; do
+            gh api "$repo/actions/workflows/deploy.yml/runs?head_sha=d52143aaf763275044636d2524ed2738690a02ec" --jq '.workflow_runs[0]|[.id,.status,.conclusion]|@tsv' > summary
+            if grep -q completed summary; then break;fi
+            sleep 10
+          done
+          runid=$(cut -f1 summary)
+          gh api "$repo/actions/runs/$runid/logs" > logs.zip
+          unzip -p logs.zip |grep -aE 'Changed modules:|^.*(CRITICAL|##\[error\]|^psycopg|[a-zA-Z.]+Error:|FAILED |^.*Tests result:|Deployment completed successfully)'|grep -viE 'secret|token|password|email|credential|private_key|bad query:' |cut -c1-170 |tail -10 >> summary || true
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' > summary <<'REMOTE'
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' >> summary <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
+          sudo -n docker exec "$cid" df -h /var/lib/odoo
           sudo -n docker exec -i "$cid" python3 - <<'PY'
           from odoo.tools import config
           import psycopg2
@@ -38,14 +53,10 @@ jobs:
           conn=psycopg2.connect(dbname='autochapeau_prod_test',**{k:config['db_'+k] for k in ('host','port','user','password') if config['db_'+k]})
           conn.set_session(readonly=True)
           c=conn.cursor()
-          c.execute("select state,now()-xact_start,wait_event,pg_blocking_pids(pid),left(query,7),query ilike '%registry%' from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and xact_start is not null limit 8")
-          print('TEST_PG',c.fetchall())
-          c.execute("select count(*) from pg_locks where relation='filter_registry'::regclass")
-          print('TEST_LOCKS',c.fetchall())
+          for query in ["select latest_version,state from ir_module_module where name='sa_edi_seller_name'","select distinct l10n_sa_api_mode from res_company","select count(*) from ir_cron where active","select count(*) from ir_module_module where state in ('to install','to upgrade','to remove')"]:
+           c.execute(query)
+           print('TEST_DB',c.fetchall())
           PY
-          git diff --name-only HEAD d52143aaf763275044636d2524ed2738690a02ec
-          sudo -n docker service inspect autochapeau_staging_odoo_odoo --format '{{.Spec.Mode.Replicated.Replicas}}'
-
           REMOTE
       - name: Report filtered TEST result
         if: always()
@@ -55,3 +66,4 @@ jobs:
           touch summary
           echo "run=$GITHUB_RUN_ID result=${{ job.status }}" >> summary
           gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/.github/test-result-$GITHUB_RUN_ID.txt" -f branch="$GITHUB_REF_NAME" -f message="Return TEST diagnostics [skip ci]" -f content="$(base64 -w0 summary)" --silent
+
