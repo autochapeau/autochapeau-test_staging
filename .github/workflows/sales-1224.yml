@@ -31,8 +31,11 @@ jobs:
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          sudo -n docker exec "$cid" df -h /var/lib/odoo
-          sudo -n docker exec "$cid" python3 -c 'import shutil;print("free_bytes",shutil.disk_usage("/var/lib/odoo").free)'
+          sudo -n docker exec -u 0 "$cid" bash -c 'cd /var/lib/odoo && for d in *backups; do echo "$d"; du -sh "$d"/*|sort -rh|head -10;done'
+          sudo -n docker system df
+          sudo -n docker builder prune --all --force --filter until=24h |tail -1
+          sudo -n docker image prune -af --filter until=168h |tail -1
+          df -h /
 
           REMOTE
       - name: Report filtered TEST result
