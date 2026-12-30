@@ -1,0 +1,23 @@
+52724292296	a26a5ba	in_progress	
+52723886714	2ff3b20	completed	success
+52723391455	0fd6dde	completed	success
+52722852266	a35e0b6	completed	success
+52722722244	005a9ba	completed	success
+52722614907	5e9faa6	completed	failure
+52722357743	a5fd8e7	completed	success
+52721869770	5e080b0	completed	success
+Up 3 days
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   25G  3.9G  87% /
+TEST_FILES [('native-neutralize.private.log', 208), ('restore.private.log', 568), ('original-test-service.private.json', 3169), ('rollback-backup.json', 838), ('transfer.private.json', 163), ('neutralized.json', 101), ('candidate-prepare.private.log', 499), ('received.json', 163), ('receive.py', 6274), ('upgrade.private.log', 92400)]
+TEST_FILES copied MB 3942
+TEST_FILES received 44382
+TEST_LOG candidate-prepare.private.log   File "/opt/test-refresh-tools/test_refresh_candidate.py", line 127, in <module>
+TEST_LOG candidate-prepare.private.log   File "/opt/test-refresh-tools/test_refresh_candidate.py", line 46, in cli
+TEST_LOG candidate-prepare.private.log RuntimeError: upgrade failed; review private log without publishing business data
+TEST_LOG upgrade.private.log   File "/usr/lib/python3/dist-packages/odoo/modules/loading.py", line 207, in load_module_graph
+TEST_LOG upgrade.private.log   File "/usr/lib/python3/dist-packages/odoo/modules/registry.py", line 556, in init_models
+TEST_LOG upgrade.private.log   File "/mnt/extra-addons/ac_order_status_monitor/models/order_status.py", line 188, in init
+TEST_LOG upgrade.private.log   File "/usr/lib/python3/dist-packages/odoo/sql_db.py", line 342, in execute
+TEST_FILES [('database.dump', 104737494), ('scratch-restore.private.log', 568), ('test-service.private.json', 8324), ('filestore-manifest.json', 4724533), ('backup.json', 838)]
+run=52724292296 result=success
