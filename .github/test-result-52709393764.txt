@@ -1,0 +1,5 @@
+80ab9ca147a95cebf5b49b6a0740a9f2ca310a30
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        30G   28G  956M  97% /var/lib/odoo
+free_bytes 1002061824
+run=52709393764 result=success
