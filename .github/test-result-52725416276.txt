@@ -1,0 +1,12 @@
+TEST_PG []
+-rw------- 1 root root    247 Dec 30 09:54 candidate-prepare.private.log
+-rw------- 1 root root   5866 Dec 30 09:54 check-zatca.private.log
+-rw------- 1 root root 121515 Dec 30 09:54 upgrade.private.log
+-rw------- 1 root root    208 Dec 30 09:45 native-neutralize.private.log
+-rw------- 1 root root    568 Dec 30 09:43 restore.private.log
+ 'view.parent': ir.ui.view(162,),
+ 'xmlid': 'base.user_groups_view'} 
+2026-12-30 09:50:27,131 15 INFO test_refresh_candidate_52708090207 odoo.modules.loading: Modules loaded. 
+2026-12-30 09:54:19,204 15 INFO test_refresh_candidate_52708090207 odoo.modules.registry: Registry loaded in 293.452s 
+2026-12-30 09:54:19,205 15 INFO test_refresh_candidate_52708090207 odoo.service.server: Stopping gracefully 
+run=52725416276 result=success
