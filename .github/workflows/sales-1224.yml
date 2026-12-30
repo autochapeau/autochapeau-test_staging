@@ -6,7 +6,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: inspect-staging-refresh
+  group: odoo-test-deployment
   cancel-in-progress: false
 jobs:
   read:
@@ -15,36 +15,25 @@ jobs:
     steps:
       - name: Check staging Odoo only
         env:
-          GH_TOKEN: ${{ github.token }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=8&ts=1798624015713" --jq '.workflow_runs[]|[.id,.head_sha[0:7],.status,.conclusion]|@tsv' > summary
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' >> summary <<'REMOTE'
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' > summary <<'REMOTE'
           set -euo pipefail
           cd /home/admin/custom_addons
-          sudo -n docker ps --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo --format '{{.Status}}'
-          df -h /
-          sudo -n python3 - <<'PY'
-          from pathlib import Path
-          import re
-          d=Path('/var/lib/docker/volumes/autochapeau_staging_odoo_odoo-data/_data/test-refresh-backups')
-          for sub in ('production-copy-52708090207','test-before-production-20261230*'):
-              for root in d.glob(sub):
-                  print('TEST_FILES',[(p.name,p.stat().st_size) for p in root.iterdir() if p.is_file()])
-                  if (root/'incoming').exists():
-                      print('TEST_FILES copied MB',sum(p.stat().st_size for p in (root/'incoming').rglob('*') if p.is_file())//1048576);print('TEST_FILES received',sum(1 for p in (root/'incoming').rglob('*') if p.is_file()))
-                  for p in root.glob('*.log'):
-                      for l in [x for x in p.read_text(errors='replace').splitlines() if re.search('Error:|ERROR |Exception:|CRITICAL |AssertionError|Modules loaded|^  File ',x)][-4:]:
-                          if not re.search('password|secret|token|user_id|query:|credential|private_key',l,re.I):print('TEST_LOG',p.name,l[:160])
-          PY
+          cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
+          test -n "$cid"
+          git rev-parse HEAD
+          sudo -n docker exec -u 0 "$cid" bash -c 'tail -24 /var/lib/odoo/test-refresh-backups/production-copy-52708090207/upgrade.private.log |grep -E "^psycopg|^LINE|^HINT|^DETAIL|^ERROR|^odoo|^Assertion" |cut -c1-180;sed -n "182,198p" /mnt/extra-addons/ac_order_status_monitor/models/order_status.py'
+          sudo -n docker service ls --filter name=test-refresh-worker-52708090207 --format '{{.Name}} {{.Replicas}}'
+
           REMOTE
       - name: Report filtered TEST result
         if: always()
@@ -54,4 +43,3 @@ jobs:
           touch summary
           echo "run=$GITHUB_RUN_ID result=${{ job.status }}" >> summary
           gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/.github/test-result-$GITHUB_RUN_ID.txt" -f branch="$GITHUB_REF_NAME" -f message="Return TEST diagnostics [skip ci]" -f content="$(base64 -w0 summary)" --silent
-
