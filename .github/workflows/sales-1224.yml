@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: post-verify-test
+  group: odoo-test-deployment
   cancel-in-progress: false
 jobs:
   read:
@@ -31,20 +31,55 @@ jobs:
           cid=$(sudo -n docker ps -q --filter label=com.docker.swarm.service.name=autochapeau_staging_odoo_odoo |head -1)
           test -n "$cid"
           git rev-parse HEAD
-          set -u
-          rev=d52143aaf763275044636d2524ed2738690a02ec
-          test "$(git rev-parse HEAD)" = "$rev"
-          base=/mnt/extra-addons/.github/verification
-          failed=0
-          for name in verify_staging commission_upgrade_preservation mobile_unique_preservation run_mobile_unique_tests run_regression; do
-            echo QA checking "$name"
-            if sudo -n docker exec -i -e COMMISSION_UPGRADE_PHASE=after -e COMMISSION_UPGRADE_AUDIT_ID="$rev" -e MOBILE_UPGRADE_PHASE=after -e MOBILE_UPGRADE_AUDIT_ID="$rev" -e TEST_REFRESH_USE_PREPARED_FILTERS=1 -e VIDEO_VERIFICATION_ROOT="$base" "$cid" python3 "$base/test_refresh_odoo.py" shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --log-level=error < ".github/verification/$name.py" 2>&1 | grep -E '^(VIDEO_REQUIREMENTS_|MODULE_UNIQUE_TESTS|COMMISSION_|MOBILE_|AssertionError|[a-zA-Z.]+Error:|  File |ERROR: |FAIL: )'|cut -c1-160 |tail -12; then
-              echo QA passed "$name"
-            else
-              echo QA failed "$name"
-              failed=1
-            fi
-          done
-          exit "$failed"
+          test "$(git rev-parse HEAD)" = d52143aaf763275044636d2524ed2738690a02ec
+          sudo -n docker exec -i -e TEST_REFRESH_USE_PREPARED_FILTERS=1 "$cid" python3 /mnt/extra-addons/.github/verification/test_refresh_odoo.py shell -d autochapeau_prod_test --no-http --max-cron-threads=0 --workers=0 --log-level=error 2>&1 <<'PY' | grep -E '^(QA |Traceback|  File |AssertionError|ValueError: Unexpected node|[a-zA-Z.]+Error:)' | cut -c1-170
+          from decimal import Decimal as D
+          from lxml import etree
+          import re
+          assert env.cr.dbname=='autochapeau_prod_test'
+          assert env.company.l10n_sa_api_mode=='sandbox'
+          assert env['ir.config_parameter'].sudo().get_param('database.is_neutralized')=='True'
+          print('QA active cron',env['ir.cron'].sudo().search_count([]))
+          version=env['ir.module.module'].search([('name','=','sa_edi_seller_name')]).latest_version
+          print('QA version',version)
+          assert version=='17.0.1.0.2'
+          E=env(user=280,context=dict(lang='ar_001',allowed_company_ids=[1],tz='Asia/Riyadh',mail_notify_force_send=False))
+          assert not E.su
+          f=E.ref('l10n_sa_edi.edi_sa_zatca')
+          def check_xml(root,inv):
+              ns={k:v for k,v in root.nsmap.items() if k}
+              def value(path,x=root):return D(x.xpath(path+'/text()',namespaces=ns)[0])
+              assert value('./cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount')==D(str(inv.amount_total)).quantize(D("0.01"))
+              assert value('./cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount')==D(str(inv.amount_untaxed)).quantize(D("0.01"))
+              assert value('./cac:TaxTotal/cbc:TaxAmount')==D(str(inv.amount_tax)).quantize(D("0.01"))
+              amounts=[]
+              for line in root.xpath('./cac:InvoiceLine',namespaces=ns):
+                  qty=value('./cbc:InvoicedQuantity',line)
+                  unit=value('./cac:Price/cbc:PriceAmount',line)
+                  net=value('./cbc:LineExtensionAmount',line)
+                  disc=D('0')
+                  for al in line.xpath('./cac:AllowanceCharge[cbc:ChargeIndicator="false"]',namespaces=ns):
+                      assert not al.xpath('./cbc:MultiplierFactorNumeric|./cbc:BaseAmount',namespaces=ns)
+                      disc+=value('./cbc:Amount',al)
+                  assert abs(unit*qty-disc-net)<=D('.005001'),(unit,qty,disc,net)
+                  amounts.append((str(unit),str(disc),str(net)))
+              for p in root.xpath('//cac:AllowanceCharge/cbc:MultiplierFactorNumeric/text()',namespaces=ns):
+                  assert re.fullmatch(r'[0-9]+(?:[.][0-9]{1,2})?',p)
+              assert any(D(row[1])>0 for row in amounts)
+              print('QA XML',inv.name,amounts,inv.amount_untaxed,inv.amount_tax,inv.amount_total)
+              tel=root.xpath('//cac:AccountingCustomerParty//cbc:Telephone/text()',namespaces=ns)
+              print('QA phone',inv.name,('valid' if re.fullmatch(r'[+0][0-9]{4,15}',tel[0]) else 'invalid') if tel else 'absent')
+          for num,total in [('11047',8500),('10980',905),('11024',None),('10966',5000)]:
+              inv=E['account.move'].search([('name','=','INV/2026/'+num),('company_id','=',1),('move_type','=','out_invoice')])
+              inv.ensure_one()
+              print('QA reading',num,inv.state,inv.amount_total)
+              assert inv.state=='posted' and (total is None or inv.amount_total==total)
+              with env.cr.savepoint():
+                  xml=inv.env.ref('l10n_sa_edi.edi_sa_zatca')._l10n_sa_generate_zatca_template(inv)
+                  assert not isinstance(xml,dict),'XML generation failed'
+                  check_xml(etree.fromstring(xml),inv)
+          env.cr.rollback()
+          print('QA verified')
 
+          PY
           REMOTE
